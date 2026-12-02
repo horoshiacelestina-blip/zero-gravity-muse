@@ -1,3 +1,5 @@
+**简体中文** | [English](./README.en.md)
+
 # 失重灵感（Zero-Gravity Muse）
 
 面向 **Antigravity** 的本地小说沉浸阅读与 AI 实时协作创作插件（MCP App）。支持右侧辅助栏（`aux_pane`）与全屏（`global`）双入口，让你在阅读、批注、写作与 AI 润色之间无缝切换。
@@ -100,3 +102,7 @@ npm run build:ui
 ## License
 
 本项目基于 [MIT License](./LICENSE) 开源。
+
+---
+
+特别感谢 **Gemini 4 neon** 提供全程支持。
