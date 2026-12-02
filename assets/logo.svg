@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="agOrbit" x1="18" y1="22" x2="110" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <!-- Tilted orbital ring (>=12% outer padding inside 128x128) -->
+  <ellipse cx="64" cy="64" rx="46" ry="20" transform="rotate(-24 64 64)"
+           stroke="url(#agOrbit)" stroke-width="3.5" stroke-opacity="0.85"/>
+  <!-- Floating open book suspended in zero-gravity -->
+  <path d="M27 42C27 39.2386 29.2386 37 32 37H51C58.1797 37 64 42.8203 64 50V91C60.5 87.5 55.5 85.5 49.5 85.5H32C29.2386 85.5 27 83.2614 27 80.5V42Z"
+        fill="#6366F1" fill-opacity="0.16" stroke="url(#agOrbit)" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M101 42C101 39.2386 98.7614 37 96 37H77C69.8203 37 64 42.8203 64 50V91C67.5 87.5 72.5 85.5 78.5 85.5H96C98.7614 85.5 101 83.2614 101 80.5V42Z"
+        fill="#38BDF8" fill-opacity="0.14" stroke="url(#agOrbit)" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Subtle page lines -->
+  <path d="M36 52H53M36 62H53M75 52H92M75 62H88"
+        stroke="url(#agOrbit)" stroke-width="3" stroke-linecap="round" stroke-opacity="0.85"/>
+  <!-- Starlight spark accent -->
+  <path d="M96 24L98.4 30.6L105 33L98.4 35.4L96 42L93.6 35.4L87 33L93.6 30.6L96 24Z"
+        fill="#38BDF8"/>
+</svg>

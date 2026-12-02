@@ -1,0 +1,12 @@
+{
+  "name": "novel-reader",
+  "displayName": "失重灵感",
+  "version": "1.0.0",
+  "description": "面向 Antigravity 的失重灵感本地小说阅读与创作器，支持 txt/md 书架记忆、跨章连读、全书搜索、划词引用与 AI 实时审阅改写。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开失重灵感",
+    "润色我在失重灵感中引用的这段文字",
+    "阅读当前小说章节并帮我梳理剧情节奏"
+  ]
+}

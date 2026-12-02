@@ -1,0 +1,7 @@
+node_modules/
+dist/
+theme_art_preview.png
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

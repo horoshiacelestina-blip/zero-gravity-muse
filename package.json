@@ -1,0 +1,30 @@
+{
+  "name": "novel-reader",
+  "version": "1.0.0",
+  "description": "失重灵感 (Zero-Gravity Muse) — 面向 Antigravity 的本地小说阅读与 AI 协作创作插件",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "antigravity",
+    "mcp-app",
+    "novel-reader",
+    "writing",
+    "markdown"
+  ],
+  "scripts": {
+    "build:ui": "node scripts/build-ui.mjs",
+    "postinstall": "node scripts/build-ui.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "diff": "^7.0.0",
+    "iconv-lite": "^0.6.3",
+    "marked": "^15.0.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
