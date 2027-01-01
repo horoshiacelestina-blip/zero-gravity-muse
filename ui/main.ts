@@ -116,6 +116,35 @@ interface TabItem {
   writerDraftText?: string;
 }
 
+interface BookTabItem {
+  id: string;
+  folderPath: string;
+  name: string;
+  activeFile: string | null;
+  activeChapterIndex: number;
+  openTabs: TabItem[];
+  activeTabId: string | null;
+}
+
+interface QuoteItem {
+  id: string;
+  filePath: string;
+  fileName: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  totalChapters: number;
+  text: string;
+}
+
+interface GlobalBookEntry {
+  folderPath: string;
+  name: string;
+  root: TreeNode;
+  flatFiles: TreeNode[];
+  fileCount: number;
+  truncated: boolean;
+}
+
 const DEFAULT_PREFS: Prefs = {
   themeMode: 'auto',
   visualStyle: 'native',
@@ -149,13 +178,17 @@ const state = {
   selectedText: '',
   isPolling: false,
   isBusy: false,
-  attachedQuote: '',
+  attachedQuotes: [] as QuoteItem[],
+  quoteExpanded: false,
   isWriting: false,
   writerDirty: false,
   writerAutoSaved: false,
   writerSplit: false,
   openTabs: [] as TabItem[],
   activeTabId: null as string | null,
+  openBooks: [] as BookTabItem[],
+  activeBookId: null as string | null,
+  expandedDirs: {} as Record<string, string[]>,
 };
 
 const app = new App({ name: '失重灵感', version: '1.0.0' }, {});
@@ -227,9 +260,6 @@ function applyThemeAndTypography() {
   });
   document.querySelectorAll<HTMLButtonElement>('[data-visual-style]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.visualStyle === state.prefs.visualStyle);
-  });
-  document.querySelectorAll<HTMLButtonElement>('[data-edit-mode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.editMode === state.prefs.editMode);
   });
 
   const isAutoTheme = state.prefs.themeMode === 'auto';
@@ -374,7 +404,7 @@ function renderFolders() {
       `;
       item.querySelector('.folder-name')!.textContent = f.name;
       item.querySelector('.folder-path')!.textContent = f.path;
-      item.querySelector('.folder-info')!.addEventListener('click', () => activateFolder(f.path));
+      item.querySelector('.folder-info')!.addEventListener('click', () => openBookFolderAsTab(f.path, f.name));
       item.querySelector('.remove-btn')!.addEventListener('click', (e) => {
         e.stopPropagation();
         removeFolder(f.path);
@@ -429,11 +459,7 @@ function renderFolders() {
         btn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="recent-chip-name"></span>`;
         btn.querySelector('.recent-chip-name')!.textContent = f.name;
         btn.addEventListener('click', () => {
-          activateFolder(f.path);
-          if (window.innerWidth < 820) {
-            state.drawerOpenMobile = true;
-            updateDrawerLayout();
-          }
+          openBookFolderAsTab(f.path, f.name);
         });
         foldersWrap.appendChild(btn);
       });
@@ -444,8 +470,97 @@ function renderFolders() {
   }
 }
 
+function normFolderKey(p: string): string {
+  return p.replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function normRelPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+function isFileInsideFolder(filePath: string, folderPath: string): boolean {
+  const f = filePath.replace(/\//g, '\\').toLowerCase();
+  const d = normFolderKey(folderPath).replace(/\//g, '\\');
+  if (!d) return false;
+  return f === d || f.startsWith(`${d}\\`);
+}
+
+function getAncestorRelDirs(filePath: string, folderPath: string): string[] {
+  if (!isFileInsideFolder(filePath, folderPath)) return [];
+  const f = filePath.replace(/\\/g, '/');
+  const d = folderPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const rel = f.slice(d.length).replace(/^\/+/, '');
+  const parts = rel.split('/').filter(Boolean);
+  parts.pop(); // remove filename
+  const out: string[] = [];
+  let acc = '';
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part;
+    out.push(acc);
+  }
+  return out;
+}
+
+function countDescendantFiles(node: TreeNode): number {
+  if (node.kind === 'file') return 1;
+  let total = 0;
+  for (const c of node.children || []) {
+    total += countDescendantFiles(c);
+  }
+  return total;
+}
+
+function collectAllDirRelPaths(nodes: TreeNode[], out: string[] = []): string[] {
+  for (const n of nodes) {
+    if (n.kind === 'dir') {
+      const rel = normRelPath(n.relativePath);
+      if (rel) out.push(rel);
+      collectAllDirRelPaths(n.children || [], out);
+    }
+  }
+  return out;
+}
+
+const expandedSaveTimers: Record<string, number> = {};
+function persistExpandedDirs(folderPath: string, dirs: string[]) {
+  const key = normFolderKey(folderPath);
+  const cleaned = Array.from(new Set(dirs.map(normRelPath).filter(Boolean)));
+  state.expandedDirs[key] = cleaned;
+  if (expandedSaveTimers[key]) {
+    window.clearTimeout(expandedSaveTimers[key]);
+  }
+  expandedSaveTimers[key] = window.setTimeout(() => {
+    delete expandedSaveTimers[key];
+    callServer('app_save_state', {
+      expandedDirs: { folderPath, dirs: cleaned },
+    }).catch(() => {});
+  }, 180);
+}
+
+function getExpandedDirSet(folderPath: string): Set<string> {
+  const key = normFolderKey(folderPath);
+  if (Object.prototype.hasOwnProperty.call(state.expandedDirs, key)) {
+    return new Set((state.expandedDirs[key] || []).map(normRelPath));
+  }
+  // Smart default: collapse all subfolders unless they are ancestors of the active file
+  const initial = new Set<string>();
+  if (state.activeFile && isFileInsideFolder(state.activeFile, folderPath)) {
+    for (const anc of getAncestorRelDirs(state.activeFile, folderPath)) {
+      initial.add(anc);
+    }
+  }
+  return initial;
+}
+
+function dirContainsActiveFile(node: TreeNode, activeLower: string): boolean {
+  if (!activeLower) return false;
+  if (node.kind === 'file') return node.path.toLowerCase() === activeLower;
+  return (node.children || []).some((c) => dirContainsActiveFile(c, activeLower));
+}
+
 function renderFileTree() {
   const container = $('file-tree');
+  const prevScrollTop = container.scrollTop;
   container.innerHTML = '';
   const query = ($('input-file-search') as HTMLInputElement).value.trim().toLowerCase();
 
@@ -468,19 +583,61 @@ function renderFileTree() {
     return;
   }
 
+  const folderPath = state.scan.root.path || state.activeFolder || '';
+  const expandedSet = folderPath ? getExpandedDirSet(folderPath) : new Set<string>();
+  const activeLower = (state.activeFile || '').toLowerCase();
+
   function renderNode(node: TreeNode): HTMLElement {
     if (node.kind === 'file') return createFileNodeEl(node);
+    const relKey = normRelPath(node.relativePath);
+    const isExpanded = expandedSet.has(relKey);
+    const hasActiveInside = dirContainsActiveFile(node, activeLower);
+    const fileCount = countDescendantFiles(node);
+
     const wrap = document.createElement('div');
     wrap.className = 'tree-dir';
+
     const label = document.createElement('div');
-    label.className = 'tree-dir-label';
-    label.textContent = `▾ ${node.name}`;
+    label.className = `tree-dir-label${hasActiveInside && !isExpanded ? ' contains-active' : ''}`;
+    label.title = `${node.relativePath}（共 ${fileCount} 篇）`;
+
+    const arrow = document.createElement('span');
+    arrow.className = 'tree-dir-arrow';
+    arrow.textContent = isExpanded ? '▾' : '▸';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'tree-dir-name';
+    nameSpan.textContent = node.name;
+
+    const dot = document.createElement('span');
+    dot.className = `tree-dir-dot${hasActiveInside && !isExpanded ? '' : ' hidden'}`;
+
+    const countSpan = document.createElement('span');
+    countSpan.className = 'tree-dir-count';
+    countSpan.textContent = String(fileCount);
+
+    label.appendChild(arrow);
+    label.appendChild(nameSpan);
+    label.appendChild(dot);
+    label.appendChild(countSpan);
+
     const childrenWrap = document.createElement('div');
-    childrenWrap.className = 'tree-children';
+    childrenWrap.className = `tree-children${isExpanded ? '' : ' hidden'}`;
+
     label.addEventListener('click', () => {
-      const hidden = childrenWrap.classList.toggle('hidden');
-      label.textContent = `${hidden ? '▸' : '▾'} ${node.name}`;
+      const nowHidden = childrenWrap.classList.toggle('hidden');
+      const nowExpanded = !nowHidden;
+      arrow.textContent = nowExpanded ? '▾' : '▸';
+      if (nowExpanded) expandedSet.add(relKey);
+      else expandedSet.delete(relKey);
+      const showDot = hasActiveInside && !nowExpanded;
+      dot.classList.toggle('hidden', !showDot);
+      label.classList.toggle('contains-active', showDot);
+      if (folderPath) {
+        persistExpandedDirs(folderPath, Array.from(expandedSet));
+      }
     });
+
     (node.children || []).forEach((c) => childrenWrap.appendChild(renderNode(c)));
     wrap.appendChild(label);
     wrap.appendChild(childrenWrap);
@@ -488,6 +645,51 @@ function renderFileTree() {
   }
 
   (state.scan.root.children || []).forEach((child) => container.appendChild(renderNode(child)));
+  container.scrollTop = prevScrollTop;
+}
+
+function locateActiveFileInTree() {
+  if (!state.scan || !state.activeFile) {
+    showToast('当前没有已打开的文件');
+    return;
+  }
+  const folderPath = state.scan.root.path || state.activeFolder || '';
+  if (!folderPath || !isFileInsideFolder(state.activeFile, folderPath)) {
+    showToast('当前文件不在当前书架目录中');
+    return;
+  }
+  ($('input-file-search') as HTMLInputElement).value = '';
+  const expandedSet = getExpandedDirSet(folderPath);
+  for (const anc of getAncestorRelDirs(state.activeFile, folderPath)) {
+    expandedSet.add(anc);
+  }
+  persistExpandedDirs(folderPath, Array.from(expandedSet));
+  switchDrawerTab('files');
+  renderFileTree();
+  requestAnimationFrame(() => {
+    const activeEl = $('file-tree').querySelector('.tree-file.active') as HTMLElement | null;
+    if (activeEl) {
+      const container = $('file-tree');
+      const top = activeEl.offsetTop;
+      const bottom = top + activeEl.offsetHeight;
+      if (top < container.scrollTop || bottom > container.scrollTop + container.clientHeight) {
+        container.scrollTop = Math.max(0, top - Math.round(container.clientHeight / 3));
+      }
+    }
+  });
+}
+
+function toggleAllDirsInTree() {
+  if (!state.scan) return;
+  const folderPath = state.scan.root.path || state.activeFolder || '';
+  if (!folderPath) return;
+  const allDirs = collectAllDirRelPaths(state.scan.root.children || []);
+  if (!allDirs.length) return;
+  const current = getExpandedDirSet(folderPath);
+  const next = current.size > 0 ? [] : allDirs;
+  persistExpandedDirs(folderPath, next);
+  renderFileTree();
+  showToast(next.length === 0 ? '已折叠全部子文件夹' : '已展开全部子文件夹');
 }
 
 function createFileNodeEl(file: TreeNode): HTMLElement {
@@ -520,6 +722,7 @@ function createFileNodeEl(file: TreeNode): HTMLElement {
 
 function renderToc() {
   const container = $('toc-list');
+  const prevScrollTop = container.scrollTop;
   container.innerHTML = '';
   const ch = state.chapter;
   if (!ch) {
@@ -566,6 +769,7 @@ function renderToc() {
       });
       container.appendChild(el);
     });
+    container.scrollTop = prevScrollTop;
     return;
   }
 
@@ -826,12 +1030,21 @@ type NavTarget =
   | { kind: 'chapter'; label: string; chapterIndex: number }
   | { kind: 'file'; label: string; filePath: string; chapterIndex?: number };
 
+function getSiblingFiles(filePath: string): TreeNode[] {
+  const flat = state.scan?.flatFiles || [];
+  const curDir = normFolderKey(getParentDirPath(filePath) || '').replace(/\//g, '\\');
+  if (!curDir) return flat;
+  return flat.filter(
+    (f) => normFolderKey(getParentDirPath(f.path) || '').replace(/\//g, '\\') === curDir,
+  );
+}
+
 function getAdjacentNav(): { prev: NavTarget | null; next: NavTarget | null } {
   const ch = state.chapter;
   if (!ch) return { prev: null, next: null };
 
-  const flat = state.scan?.flatFiles || [];
-  const curFileIdx = flat.findIndex(
+  const siblings = getSiblingFiles(ch.file.path);
+  const curFileIdx = siblings.findIndex(
     (f) => f.path.toLowerCase() === ch.file.path.toLowerCase(),
   );
 
@@ -843,7 +1056,7 @@ function getAdjacentNav(): { prev: NavTarget | null; next: NavTarget | null } {
       chapterIndex: ch.chapterIndex - 1,
     };
   } else if (curFileIdx > 0) {
-    const prevFile = flat[curFileIdx - 1];
+    const prevFile = siblings[curFileIdx - 1];
     prev = {
       kind: 'file',
       label: `← ${prevFile.name.replace(/\.(txt|md)$/i, '')}`,
@@ -859,8 +1072,8 @@ function getAdjacentNav(): { prev: NavTarget | null; next: NavTarget | null } {
       label: `${ch.chapters[ch.chapterIndex + 1]?.title || '下一章'} →`,
       chapterIndex: ch.chapterIndex + 1,
     };
-  } else if (curFileIdx !== -1 && curFileIdx < flat.length - 1) {
-    const nextFile = flat[curFileIdx + 1];
+  } else if (curFileIdx !== -1 && curFileIdx < siblings.length - 1) {
+    const nextFile = siblings[curFileIdx + 1];
     next = {
       kind: 'file',
       label: `${nextFile.name.replace(/\.(txt|md)$/i, '')} →`,
@@ -1073,14 +1286,14 @@ function renderReader() {
   topPrevBtn.title = prev ? `${prev.label} (←)` : '已是第一章';
   topNextBtn.disabled = !next;
   topNextBtn.title = next ? `${next.label} (→)` : '已是最后一章';
-  const flatFiles = state.scan?.flatFiles || [];
-  const curFileIdx = flatFiles.findIndex(
+  const siblingFiles = getSiblingFiles(ch.file.path);
+  const curFileIdx = siblingFiles.findIndex(
     (f) => f.path.toLowerCase() === ch.file.path.toLowerCase(),
   );
   if (ch.chapters.length > 1) {
     $('footer-progress').textContent = `第 ${ch.chapterIndex + 1} / ${ch.chapters.length} 章`;
-  } else if (flatFiles.length > 1 && curFileIdx !== -1) {
-    $('footer-progress').textContent = `第 ${curFileIdx + 1} / ${flatFiles.length} 篇`;
+  } else if (siblingFiles.length > 1 && curFileIdx !== -1) {
+    $('footer-progress').textContent = `第 ${curFileIdx + 1} / ${siblingFiles.length} 篇`;
   } else {
     $('footer-progress').textContent = `本章完 · 共 ${ch.chapterText.replace(/\s+/g, '').length} 字`;
   }
@@ -1113,20 +1326,392 @@ function getCurrentScrollRatio(): number {
   return maxScroll > 0 ? Math.min(1, Math.max(0, scroller.scrollTop / maxScroll)) : 0;
 }
 
+function getActiveBook(): BookTabItem | null {
+  if (!state.activeBookId) return null;
+  return state.openBooks.find((b) => b.id === state.activeBookId) || null;
+}
+
+function findOpenBookForFolder(folderPath?: string | null): BookTabItem | null {
+  if (!folderPath) return null;
+  const key = normFolderKey(folderPath);
+  return state.openBooks.find((b) => b.id === key || normFolderKey(b.folderPath) === key) || null;
+}
+
+function findOpenBookForFile(filePath: string): BookTabItem | null {
+  // Match deepest open book folder containing filePath
+  let best: BookTabItem | null = null;
+  let bestLen = -1;
+  for (const b of state.openBooks) {
+    if (isFileInsideFolder(filePath, b.folderPath)) {
+      const len = normFolderKey(b.folderPath).length;
+      if (len > bestLen) {
+        bestLen = len;
+        best = b;
+      }
+    }
+  }
+  return best;
+}
+
+function syncActiveBookSnapshot() {
+  const activeBook = getActiveBook();
+  if (!activeBook) return;
+  activeBook.openTabs = [...state.openTabs];
+  activeBook.activeTabId = state.activeTabId;
+  activeBook.activeFile = state.activeFile;
+  activeBook.activeChapterIndex = state.chapter?.chapterIndex ?? activeBook.activeChapterIndex ?? 0;
+}
+
+function ensureBookTab(folderPath: string, name?: string): BookTabItem {
+  const existing = findOpenBookForFolder(folderPath);
+  if (existing) {
+    if (name) existing.name = name;
+    return existing;
+  }
+  const cleanName = name || folderPath.split(/[\\/]+/).filter(Boolean).pop() || folderPath;
+  const created: BookTabItem = {
+    id: normFolderKey(folderPath),
+    folderPath,
+    name: cleanName,
+    activeFile: null,
+    activeChapterIndex: 0,
+    openTabs: [],
+    activeTabId: null,
+  };
+  if (state.openBooks.length >= 12) {
+    const evictIdx = state.openBooks.findIndex(
+      (b) => b.id !== state.activeBookId && !b.openTabs.some((t) => t.writerDirty),
+    );
+    if (evictIdx !== -1) state.openBooks.splice(evictIdx, 1);
+    else state.openBooks.shift();
+  }
+  state.openBooks.push(created);
+  return created;
+}
+
+function serializeTabs(tabs: TabItem[]) {
+  return tabs.map(({ id, filePath, fileName, chapterIndex, chapterTitle, scrollRatio }) => ({
+    id,
+    filePath,
+    fileName,
+    chapterIndex,
+    chapterTitle,
+    scrollRatio: Math.min(1, Math.max(0, scrollRatio || 0)),
+  }));
+}
+
 function persistTabs() {
+  syncActiveBookSnapshot();
   callServer('app_save_state', {
     tabs: {
-      openTabs: state.openTabs.map(({ id, filePath, fileName, chapterIndex, chapterTitle, scrollRatio }) => ({
-        id,
-        filePath,
-        fileName,
-        chapterIndex,
-        chapterTitle,
-        scrollRatio: Math.min(1, Math.max(0, scrollRatio || 0)),
-      })),
+      openTabs: serializeTabs(state.openTabs),
       activeTabId: state.activeTabId,
     },
+    books: {
+      openBooks: state.openBooks.map((b) => ({
+        id: b.id,
+        folderPath: b.folderPath,
+        name: b.name,
+        activeFile: b.activeFile,
+        activeChapterIndex: b.activeChapterIndex || 0,
+        openTabs: serializeTabs(b.openTabs || []),
+        activeTabId: b.activeTabId,
+      })),
+      activeBookId: state.activeBookId,
+    },
   }).catch(() => {});
+}
+
+function renderBookTabs() {
+  const bar = $('book-tab-bar');
+  const strip = $('book-tab-strip');
+  const hasBooks = state.openBooks.length > 0;
+  document.documentElement.setAttribute('data-has-books', hasBooks ? 'true' : 'false');
+  if (!hasBooks) {
+    bar.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  strip.innerHTML = '';
+
+  let activeEl: HTMLElement | null = null;
+  for (const book of state.openBooks) {
+    const isActive = book.id === state.activeBookId;
+    const bookTabs = isActive ? state.openTabs : book.openTabs || [];
+    const hasDirty = bookTabs.some((t) => t.writerDirty);
+
+    const el = document.createElement('div');
+    el.className = `book-tab${isActive ? ' active' : ''}`;
+    el.setAttribute('role', 'tab');
+    el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    el.title = `${book.name}\n${book.folderPath}${hasDirty ? '\n（含未保存草稿）' : ''}`;
+
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('fill', 'none');
+    icon.setAttribute('stroke', 'currentColor');
+    icon.setAttribute('stroke-width', '2');
+    icon.setAttribute('stroke-linecap', 'round');
+    icon.setAttribute('stroke-linejoin', 'round');
+    icon.classList.add('book-tab-icon');
+    icon.innerHTML = '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>';
+    el.appendChild(icon);
+
+    if (hasDirty) {
+      const dot = document.createElement('span');
+      dot.className = 'tab-dot dirty';
+      el.appendChild(dot);
+    }
+
+    const title = document.createElement('span');
+    title.className = 'tab-title';
+    title.textContent = book.name;
+    el.appendChild(title);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'tab-close';
+    closeBtn.type = 'button';
+    closeBtn.title = '关闭此书标签（不会删除本地文件或移出书架）';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeBookTab(book.id);
+    });
+    el.appendChild(closeBtn);
+
+    el.addEventListener('click', () => switchToBook(book.id));
+    el.addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        closeBookTab(book.id);
+      }
+    });
+
+    strip.appendChild(el);
+    if (isActive) activeEl = el;
+  }
+
+  if (activeEl) {
+    const left = activeEl.offsetLeft;
+    const right = left + activeEl.offsetWidth;
+    if (left < strip.scrollLeft) {
+      strip.scrollLeft = left - 8;
+    } else if (right > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollLeft = right - strip.clientWidth + 8;
+    }
+  }
+}
+
+async function switchToBook(bookId: string) {
+  if (bookId === state.activeBookId || state.isBusy) return;
+  const target = state.openBooks.find((b) => b.id === bookId);
+  if (!target) return;
+
+  cancelPendingScrollSave();
+  await stashCurrentTabState();
+  syncActiveBookSnapshot();
+  hideSelectionToolbar();
+  state.isBusy = true;
+
+  try {
+    const scanRes = await callServer<{
+      activeFolder: string;
+      folders?: FolderItem[];
+      scan: { root: TreeNode; flatFiles: TreeNode[]; truncated: boolean };
+      stateVersion: number;
+    }>('app_scan_folder', { folderPath: target.folderPath });
+
+    state.stateVersion = Math.max(state.stateVersion, scanRes.stateVersion || 0);
+    state.activeBookId = target.id;
+    state.activeFolder = scanRes.activeFolder;
+    if (scanRes.folders) state.folders = scanRes.folders;
+    state.scan = scanRes.scan || null;
+    state.openTabs = Array.isArray(target.openTabs) ? [...target.openTabs] : [];
+    state.activeTabId = target.activeTabId || state.openTabs[0]?.id || null;
+
+    const targetTab = state.openTabs.find((t) => t.id === state.activeTabId) || null;
+    const fileToOpen = targetTab?.filePath || target.activeFile || null;
+    const chToOpen = targetTab ? targetTab.chapterIndex : target.activeChapterIndex;
+
+    if (fileToOpen) {
+      try {
+        const payload = await callServer<ChapterPayload & { recentFiles?: RecentFileItem[] }>(
+          'app_open_file',
+          {
+            filePath: fileToOpen,
+            ...(typeof chToOpen === 'number' ? { chapterIndex: chToOpen } : {}),
+          },
+        );
+        state.stateVersion = Math.max(state.stateVersion, payload.stateVersion);
+        if (payload.recentFiles) state.recentFiles = payload.recentFiles;
+        state.activeFile = payload.file.path;
+        state.chapter = payload;
+        state.writerDirty = Boolean(targetTab?.writerDirty);
+        state.writerAutoSaved = Boolean(payload.file.hasDraft);
+        if (state.isWriting) {
+          ($('writer-textarea') as HTMLTextAreaElement).value =
+            targetTab?.writerDraftText ?? payload.chapterText;
+        }
+        if (targetTab) {
+          targetTab.filePath = payload.file.path;
+          targetTab.fileName = payload.file.name;
+          targetTab.chapterIndex = payload.chapterIndex;
+          targetTab.chapterTitle = payload.chapterTitle;
+        } else {
+          upsertAndActivateTabFromPayload(payload);
+        }
+        renderBookTabs();
+        renderFolders();
+        renderFileTree();
+        renderReader();
+        renderTabs();
+        restoreScrollRatio(targetTab?.scrollRatio || payload.scrollRatio || 0);
+        switchDrawerTab('toc');
+        persistTabs();
+        return;
+      } catch {
+        // Fallback to showing folder files view if remembered file disappeared
+        state.activeFile = null;
+        state.chapter = null;
+        state.openTabs = state.openTabs.filter((t) => t.filePath !== fileToOpen);
+        state.activeTabId = state.openTabs[0]?.id || null;
+      }
+    } else {
+      state.activeFile = null;
+      state.chapter = null;
+    }
+
+    state.writerDirty = false;
+    state.writerAutoSaved = false;
+    renderBookTabs();
+    renderFolders();
+    renderFileTree();
+    renderReader();
+    renderTabs();
+    switchDrawerTab('files');
+    persistTabs();
+  } catch (err: any) {
+    showToast(err.message);
+  } finally {
+    state.isBusy = false;
+  }
+}
+
+async function openBookFolderAsTab(folderPath: string, name?: string) {
+  const existing = findOpenBookForFolder(folderPath);
+  if (existing) {
+    if (existing.id !== state.activeBookId) {
+      await switchToBook(existing.id);
+    } else {
+      await activateFolder(folderPath);
+    }
+    return;
+  }
+
+  cancelPendingScrollSave();
+  await stashCurrentTabState();
+  syncActiveBookSnapshot();
+  state.isBusy = true;
+  try {
+    const res = await callServer<{
+      activeFolder: string;
+      folders?: FolderItem[];
+      scan: { root: TreeNode; flatFiles: TreeNode[]; truncated: boolean };
+      stateVersion: number;
+    }>('app_scan_folder', { folderPath });
+
+    const bk = ensureBookTab(res.activeFolder, name);
+    state.stateVersion = Math.max(state.stateVersion, res.stateVersion || 0);
+    state.activeBookId = bk.id;
+    state.activeFolder = res.activeFolder;
+    if (res.folders) state.folders = res.folders;
+    state.scan = res.scan || null;
+    state.openTabs = [];
+    state.activeTabId = null;
+    state.activeFile = null;
+    state.chapter = null;
+    state.writerDirty = false;
+    state.writerAutoSaved = false;
+
+    renderBookTabs();
+    renderFolders();
+    renderFileTree();
+    renderReader();
+    renderTabs();
+    switchDrawerTab('files');
+    if (window.innerWidth < 820) {
+      state.drawerOpenMobile = true;
+      updateDrawerLayout();
+    }
+    persistTabs();
+  } catch (err: any) {
+    showToast(err.message);
+  } finally {
+    state.isBusy = false;
+  }
+}
+
+async function closeBookTab(bookId: string) {
+  const idx = state.openBooks.findIndex((b) => b.id === bookId);
+  if (idx === -1) return;
+  const closing = state.openBooks[idx];
+  const wasActive = closing.id === state.activeBookId;
+
+  if (wasActive) {
+    cancelPendingScrollSave();
+    await stashCurrentTabState();
+    syncActiveBookSnapshot();
+  }
+
+  const tabsToSave = (wasActive ? state.openTabs : closing.openTabs || []).filter(
+    (t) => t.writerDirty && t.writerDraftText !== undefined,
+  );
+  for (const dt of tabsToSave) {
+    if (wasActive && dt.id === state.activeTabId) continue; // already autosaved by stashCurrentTabState
+    try {
+      const res = await callServer<{ stateVersion?: number }>('app_autosave_draft', {
+        filePath: dt.filePath,
+        chapterIndex: dt.chapterIndex,
+        newChapterText: dt.writerDraftText,
+      });
+      if (res.stateVersion) {
+        state.stateVersion = Math.max(state.stateVersion, res.stateVersion);
+      }
+    } catch {
+      // Ignore silent autosave error
+    }
+  }
+  if (tabsToSave.length) {
+    showToast('已将关闭书籍中的未保存内容暂存为草稿');
+  }
+
+  state.openBooks.splice(idx, 1);
+
+  if (wasActive) {
+    state.activeBookId = null;
+    if (state.openBooks.length > 0) {
+      const nextBook = state.openBooks[Math.min(idx, state.openBooks.length - 1)];
+      await switchToBook(nextBook.id);
+    } else {
+      state.activeTabId = null;
+      state.openTabs = [];
+      state.activeFile = null;
+      state.chapter = null;
+      state.isWriting = false;
+      state.writerDirty = false;
+      state.writerSplit = false;
+      renderBookTabs();
+      renderFolders();
+      renderFileTree();
+      renderReader();
+      renderTabs();
+      persistTabs();
+    }
+  } else {
+    renderBookTabs();
+    persistTabs();
+  }
 }
 
 async function stashCurrentTabState(): Promise<void> {
@@ -1182,7 +1767,10 @@ function syncActiveTabFlags(rerender = true) {
   if (!state.writerDirty) {
     activeTab.writerDraftText = undefined;
   }
-  if (rerender) renderTabs();
+  if (rerender) {
+    renderTabs();
+    renderBookTabs();
+  }
 }
 
 function formatTabLabel(tab: TabItem): string {
@@ -1449,6 +2037,21 @@ async function bootstrap() {
     state.chapter = data.activeChapter || null;
     state.openTabs = Array.isArray(data.openTabs) ? data.openTabs : [];
     state.activeTabId = typeof data.activeTabId === 'string' ? data.activeTabId : null;
+    state.openBooks = Array.isArray(data.openBooks) ? data.openBooks : [];
+    state.activeBookId = typeof data.activeBookId === 'string' ? data.activeBookId : null;
+    state.expandedDirs =
+      data.expandedDirs && typeof data.expandedDirs === 'object' ? data.expandedDirs : {};
+
+    if (!state.openBooks.length && state.activeFolder) {
+      const bk = ensureBookTab(state.activeFolder);
+      state.activeBookId = bk.id;
+    } else if (state.activeBookId) {
+      const activeBk = getActiveBook();
+      if (activeBk && Array.isArray(activeBk.openTabs) && activeBk.openTabs.length) {
+        state.openTabs = [...activeBk.openTabs];
+        state.activeTabId = activeBk.activeTabId || state.openTabs[0]?.id || null;
+      }
+    }
 
     if (state.chapter) {
       const matched = state.openTabs.find((t) => t.id === state.activeTabId);
@@ -1460,6 +2063,7 @@ async function bootstrap() {
     }
 
     applyThemeAndTypography();
+    renderBookTabs();
     renderFolders();
     renderFileTree();
     renderReader();
@@ -1497,12 +2101,44 @@ async function pickFolder() {
       }
       return;
     }
-    state.stateVersion = res.stateVersion || state.stateVersion;
-    state.activeFolder = res.activeFolder;
+    const prevBookId = state.activeBookId;
+    const pickedFolder = res.activeFolder;
+    const nextKey = normFolderKey(pickedFolder);
+    if (prevBookId && prevBookId !== nextKey) {
+      cancelPendingScrollSave();
+      await stashCurrentTabState();
+      syncActiveBookSnapshot();
+    }
+    state.stateVersion = Math.max(state.stateVersion, res.stateVersion || 0);
+    state.activeFolder = pickedFolder;
     state.folders = res.folders || state.folders;
     state.scan = res.scan || null;
+
+    const existingBk = findOpenBookForFolder(pickedFolder);
+    if (existingBk && existingBk.id !== prevBookId) {
+      state.activeBookId = existingBk.id;
+      state.openTabs = Array.isArray(existingBk.openTabs) ? [...existingBk.openTabs] : [];
+      state.activeTabId = existingBk.activeTabId || state.openTabs[0]?.id || null;
+      state.activeFile = existingBk.activeFile || null;
+      state.chapter = null;
+    } else if (!existingBk) {
+      const bk = ensureBookTab(pickedFolder);
+      state.activeBookId = bk.id;
+      state.openTabs = [];
+      state.activeTabId = null;
+      state.activeFile = null;
+      state.chapter = null;
+      state.writerDirty = false;
+      state.writerAutoSaved = false;
+    }
+    globalBooksCache = null;
+
+    renderBookTabs();
     renderFolders();
     renderFileTree();
+    renderReader();
+    renderTabs();
+    persistTabs();
     switchDrawerTab('files');
     if (window.innerWidth < 820) {
       state.drawerOpenMobile = true;
@@ -1578,8 +2214,7 @@ async function loadDirBrowser(dirPath: string) {
 }
 
 function openDirBrowser(initialPath = '') {
-  $('dir-modal-backdrop').classList.remove('hidden');
-  loadDirBrowser(initialPath);
+  openQuickSwitch('disk', initialPath);
 }
 
 async function pickSingleFile() {
@@ -1594,7 +2229,21 @@ async function pickSingleFile() {
       if (res.error) showToast(res.error);
       return;
     }
-    state.stateVersion = res.stateVersion || state.stateVersion;
+    const prevBookId = state.activeBookId;
+    const nextKey = res.activeFolder ? normFolderKey(res.activeFolder) : null;
+    if (nextKey && prevBookId !== nextKey) {
+      syncActiveBookSnapshot();
+      const targetBk = ensureBookTab(res.activeFolder);
+      state.activeBookId = targetBk.id;
+      state.openTabs = Array.isArray(targetBk.openTabs) ? [...targetBk.openTabs] : [];
+      state.activeTabId = targetBk.activeTabId || null;
+    } else if (nextKey && !prevBookId) {
+      const targetBk = ensureBookTab(res.activeFolder);
+      state.activeBookId = targetBk.id;
+    }
+    globalBooksCache = null;
+
+    state.stateVersion = Math.max(state.stateVersion, res.stateVersion || 0);
     state.activeFolder = res.activeFolder;
     state.folders = res.folders || state.folders;
     state.recentFiles = res.recentFiles || state.recentFiles;
@@ -1609,6 +2258,7 @@ async function pickSingleFile() {
       }
       upsertAndActivateTabFromPayload(res.chapter);
     }
+    renderBookTabs();
     renderFolders();
     renderFileTree();
     renderReader();
@@ -1636,7 +2286,25 @@ async function addFolderPath(rawPath: string) {
     cancelPendingScrollSave();
     await stashCurrentTabState();
     const res = await callServer<any>('app_add_folder_path', { folderPath: trimmed });
-    state.stateVersion = res.stateVersion || state.stateVersion;
+    const prevBookId = state.activeBookId;
+    const nextKey = res.activeFolder ? normFolderKey(res.activeFolder) : null;
+    if (nextKey && prevBookId !== nextKey) {
+      syncActiveBookSnapshot();
+      const targetBk = ensureBookTab(res.activeFolder);
+      state.activeBookId = targetBk.id;
+      state.openTabs = Array.isArray(targetBk.openTabs) ? [...targetBk.openTabs] : [];
+      state.activeTabId = targetBk.activeTabId || null;
+      if (!res.openedFile) {
+        state.activeFile = targetBk.activeFile || null;
+        state.chapter = null;
+      }
+    } else if (nextKey && !prevBookId) {
+      const targetBk = ensureBookTab(res.activeFolder);
+      state.activeBookId = targetBk.id;
+    }
+    globalBooksCache = null;
+
+    state.stateVersion = Math.max(state.stateVersion, res.stateVersion || 0);
     state.activeFolder = res.activeFolder;
     state.folders = res.folders || state.folders;
     state.recentFiles = res.recentFiles || state.recentFiles;
@@ -1651,6 +2319,7 @@ async function addFolderPath(rawPath: string) {
         ($('writer-textarea') as HTMLTextAreaElement).value = res.chapter.chapterText;
       }
       upsertAndActivateTabFromPayload(res.chapter);
+      renderBookTabs();
       renderFolders();
       renderFileTree();
       renderReader();
@@ -1666,8 +2335,12 @@ async function addFolderPath(rawPath: string) {
       return;
     }
 
+    renderBookTabs();
     renderFolders();
     renderFileTree();
+    renderReader();
+    renderTabs();
+    persistTabs();
     switchDrawerTab('files');
     if (window.innerWidth < 820) {
       state.drawerOpenMobile = true;
@@ -1681,10 +2354,16 @@ async function addFolderPath(rawPath: string) {
   }
 }
 
-// --- Quick Switch Modal (Ctrl+K) ---
+// --- Global Book Switcher & Directory Browser (Ctrl+K) ---
 
-let quickItems: Array<{ kind: 'path' | 'file'; label: string; sub: string; path: string }> = [];
+let quickMode: 'global' | 'search' | 'disk' = 'global';
+let quickItems: Array<{ kind: 'path' | 'file' | 'book'; label: string; sub: string; path: string }> = [];
 let quickSelectedIdx = 0;
+let globalBooksCache: GlobalBookEntry[] | null = null;
+let globalBooksLoading = false;
+const globalExpandedKeys = new Set<string>();
+let quickDiskCurrentPath = '';
+let quickDiskParentPath: string | null = null;
 
 function isPathLikeInput(val: string): boolean {
   const t = val.trim().replace(/^["']|["']$/g, '');
@@ -1695,7 +2374,203 @@ function closeQuickSwitch() {
   $('quick-modal-backdrop').classList.add('hidden');
 }
 
-function renderQuickSwitchList() {
+function syncQuickModeChrome() {
+  document.querySelectorAll<HTMLButtonElement>('.quick-mode-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.quickMode === quickMode);
+  });
+  $('quick-disk-nav').classList.toggle('hidden', quickMode !== 'disk');
+  $('btn-quick-refresh-global').classList.toggle('hidden', quickMode !== 'global');
+  if (quickMode === 'global') {
+    $('quick-footer-hint').textContent = '点击文件或「打开为书签页」会在最顶层新增书本标签页';
+  } else if (quickMode === 'search') {
+    $('quick-footer-hint').textContent = '跨全部书架与最近阅读实时检索，↑↓ 回车直达';
+  } else {
+    $('quick-footer-hint').textContent = '可直接点选 .txt/.md 打开，或点「打开为新书」载入整个文件夹';
+  }
+}
+
+async function loadGlobalBookshelf(force = false) {
+  if (globalBooksLoading) return;
+  if (globalBooksCache && !force) {
+    if (quickMode === 'global') renderGlobalDirectoryTab();
+    if (quickMode === 'search') renderQuickSearchTab();
+    return;
+  }
+  globalBooksLoading = true;
+  if (quickMode === 'global') {
+    $('quick-switch-list').innerHTML = '<div class="list-empty">正在扫描全部书架目录...</div>';
+  }
+  try {
+    const res = await callServer<{ books: GlobalBookEntry[] }>('app_browse_bookshelf');
+    globalBooksCache = Array.isArray(res.books) ? res.books : [];
+  } catch (err: any) {
+    globalBooksCache = [];
+    if (quickMode === 'global') {
+      $('quick-switch-list').innerHTML = `<div class="list-empty">扫描失败：${err.message}</div>`;
+    }
+  } finally {
+    globalBooksLoading = false;
+  }
+  if (quickMode === 'global') renderGlobalDirectoryTab();
+  else if (quickMode === 'search') renderQuickSearchTab();
+}
+
+function renderGlobalDirectoryTab() {
+  const listEl = $('quick-switch-list');
+  const rawQuery = ($('input-quick-search') as HTMLInputElement).value.trim();
+  const pathLike = isPathLikeInput(rawQuery);
+  $('btn-quick-open-path').classList.toggle('hidden', !pathLike);
+
+  if (!globalBooksCache) {
+    listEl.innerHTML = '<div class="list-empty">正在扫描全部书架目录...</div>';
+    return;
+  }
+  if (!globalBooksCache.length) {
+    listEl.innerHTML =
+      '<div class="list-empty">书架暂无本地文件夹<br/>可点击右上角「加书架」或切换到「浏览磁盘」添加</div>';
+    return;
+  }
+
+  listEl.innerHTML = '';
+  const activeBookKey = state.activeBookId || (state.activeFolder ? normFolderKey(state.activeFolder) : '');
+  const activeFileLower = (state.activeFile || '').toLowerCase();
+
+  for (const book of globalBooksCache) {
+    const bookKey = `book:${normFolderKey(book.folderPath)}`;
+    const isCurrentBook = normFolderKey(book.folderPath) === activeBookKey;
+    const isOpenAsTab = Boolean(findOpenBookForFolder(book.folderPath));
+    const isBookExpanded = globalExpandedKeys.has(bookKey);
+
+    const card = document.createElement('div');
+    card.className = `global-book-card${isCurrentBook ? ' active-book' : ''}`;
+
+    const head = document.createElement('div');
+    head.className = 'global-book-head';
+
+    const arrow = document.createElement('span');
+    arrow.className = 'tree-dir-arrow';
+    arrow.textContent = isBookExpanded ? '▾' : '▸';
+
+    const info = document.createElement('div');
+    info.className = 'global-book-info';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'global-book-title-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'global-book-name';
+    nameEl.textContent = book.name;
+    titleRow.appendChild(nameEl);
+
+    const countBadge = document.createElement('span');
+    countBadge.className = 'badge';
+    countBadge.textContent = `${book.fileCount} 篇`;
+    titleRow.appendChild(countBadge);
+
+    const pathEl = document.createElement('div');
+    pathEl.className = 'global-book-path';
+    pathEl.textContent = book.folderPath;
+
+    info.appendChild(titleRow);
+    info.appendChild(pathEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'global-book-actions';
+
+    const openBtn = document.createElement('button');
+    openBtn.className = isCurrentBook ? 'mini-pill-btn primary' : 'mini-pill-btn';
+    openBtn.type = 'button';
+    openBtn.textContent = isCurrentBook ? '当前书' : isOpenAsTab ? '切到标签' : '打开书签页';
+    openBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      closeQuickSwitch();
+      await openBookFolderAsTab(book.folderPath, book.name);
+    });
+    actions.appendChild(openBtn);
+
+    head.appendChild(arrow);
+    head.appendChild(info);
+    head.appendChild(actions);
+
+    const body = document.createElement('div');
+    body.className = `global-book-body${isBookExpanded ? '' : ' hidden'}`;
+
+    const renderGlobalNode = (node: TreeNode): HTMLElement => {
+      if (node.kind === 'file') {
+        const row = document.createElement('div');
+        row.className = `global-tree-row${node.path.toLowerCase() === activeFileLower ? ' active' : ''}`;
+        const label = document.createElement('span');
+        label.className = 'tree-file-name';
+        label.textContent = node.name;
+        label.title = node.relativePath;
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = (node.ext || '').replace('.', '').toUpperCase();
+        row.appendChild(label);
+        row.appendChild(badge);
+        row.addEventListener('click', async () => {
+          closeQuickSwitch();
+          await openNovelFile(node.path);
+        });
+        return row;
+      }
+
+      const dirKey = `dir:${normFolderKey(book.folderPath)}::${normRelPath(node.relativePath)}`;
+      const expanded = globalExpandedKeys.has(dirKey);
+      const fileCount = countDescendantFiles(node);
+
+      const dirWrap = document.createElement('div');
+      const dirRow = document.createElement('div');
+      dirRow.className = 'tree-dir-label';
+      const dArrow = document.createElement('span');
+      dArrow.className = 'tree-dir-arrow';
+      dArrow.textContent = expanded ? '▾' : '▸';
+      const dName = document.createElement('span');
+      dName.className = 'tree-dir-name';
+      dName.textContent = node.name;
+      const dCount = document.createElement('span');
+      dCount.className = 'tree-dir-count';
+      dCount.textContent = String(fileCount);
+      dirRow.appendChild(dArrow);
+      dirRow.appendChild(dName);
+      dirRow.appendChild(dCount);
+
+      const dChildren = document.createElement('div');
+      dChildren.className = `global-tree-dir-children${expanded ? '' : ' hidden'}`;
+      (node.children || []).forEach((c) => dChildren.appendChild(renderGlobalNode(c)));
+
+      dirRow.addEventListener('click', () => {
+        const nowHidden = dChildren.classList.toggle('hidden');
+        dArrow.textContent = nowHidden ? '▸' : '▾';
+        if (nowHidden) globalExpandedKeys.delete(dirKey);
+        else globalExpandedKeys.add(dirKey);
+      });
+
+      dirWrap.appendChild(dirRow);
+      dirWrap.appendChild(dChildren);
+      return dirWrap;
+    };
+
+    if ((book.root.children || []).length) {
+      (book.root.children || []).forEach((c) => body.appendChild(renderGlobalNode(c)));
+    } else {
+      body.innerHTML = '<div class="list-empty">该目录下暂无 .txt / .md 文档</div>';
+    }
+
+    head.addEventListener('click', () => {
+      const nowHidden = body.classList.toggle('hidden');
+      arrow.textContent = nowHidden ? '▸' : '▾';
+      if (nowHidden) globalExpandedKeys.delete(bookKey);
+      else globalExpandedKeys.add(bookKey);
+    });
+
+    card.appendChild(head);
+    card.appendChild(body);
+    listEl.appendChild(card);
+  }
+}
+
+function renderQuickSearchTab() {
   const input = $('input-quick-search') as HTMLInputElement;
   const rawQuery = input.value.trim();
   const q = rawQuery.toLowerCase();
@@ -1727,17 +2602,47 @@ function renderQuickSwitchList() {
     }
   }
 
-  const shelfMatched: TreeNode[] = [];
-  for (const f of state.scan?.flatFiles || []) {
-    const key = f.path.toLowerCase();
-    if (seen.has(key)) continue;
-    if (!q || f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q)) {
-      seen.add(key);
-      shelfMatched.push(f);
+  const bookMatched: GlobalBookEntry[] = [];
+  const allFileMatches: Array<{ file: TreeNode; bookName: string }> = [];
+  const sourceBooks: GlobalBookEntry[] =
+    globalBooksCache && globalBooksCache.length
+      ? globalBooksCache
+      : state.scan && state.activeFolder
+        ? [
+            {
+              folderPath: state.activeFolder,
+              name: state.scan.root.name,
+              root: state.scan.root,
+              flatFiles: state.scan.flatFiles,
+              fileCount: state.scan.flatFiles.length,
+              truncated: state.scan.truncated,
+            },
+          ]
+        : [];
+
+  for (const bk of sourceBooks) {
+    if (!q || bk.name.toLowerCase().includes(q) || bk.folderPath.toLowerCase().includes(q)) {
+      bookMatched.push(bk);
+    }
+    for (const f of bk.flatFiles) {
+      const key = f.path.toLowerCase();
+      if (seen.has(key)) continue;
+      if (
+        !q ||
+        f.name.toLowerCase().includes(q) ||
+        f.relativePath.toLowerCase().includes(q) ||
+        bk.name.toLowerCase().includes(q)
+      ) {
+        seen.add(key);
+        allFileMatches.push({ file: f, bookName: bk.name });
+      }
     }
   }
 
-  const appendRow = (item: { kind: 'path' | 'file'; label: string; sub: string; path: string }, badgeText: string) => {
+  const appendRow = (
+    item: { kind: 'path' | 'file' | 'book'; label: string; sub: string; path: string },
+    badgeText: string,
+  ) => {
     const idx = quickItems.length;
     quickItems.push(item);
     const row = document.createElement('div');
@@ -1772,34 +2677,143 @@ function renderQuickSwitchList() {
     listEl.appendChild(row);
   }
 
+  if (bookMatched.length && (q || bookMatched.length > 1)) {
+    const lbl = document.createElement('div');
+    lbl.className = 'dir-section-label';
+    lbl.textContent = '书架书籍';
+    listEl.appendChild(lbl);
+    bookMatched.slice(0, 8).forEach((bk) => {
+      appendRow(
+        { kind: 'book', label: bk.name, sub: bk.folderPath, path: bk.folderPath },
+        '书本',
+      );
+    });
+  }
+
   if (recentMatched.length) {
     const lbl = document.createElement('div');
     lbl.className = 'dir-section-label';
     lbl.textContent = '最近阅读';
     listEl.appendChild(lbl);
     recentMatched.slice(0, 8).forEach((rf) => {
-      appendRow(
-        { kind: 'file', label: rf.name, sub: rf.path, path: rf.path },
-        '最近',
-      );
+      appendRow({ kind: 'file', label: rf.name, sub: rf.path, path: rf.path }, '最近');
     });
   }
 
-  if (shelfMatched.length) {
+  if (allFileMatches.length) {
     const lbl = document.createElement('div');
     lbl.className = 'dir-section-label';
-    lbl.textContent = '当前书架文档';
+    lbl.textContent = q ? '跨书架匹配文档' : '全部书架文档';
     listEl.appendChild(lbl);
-    shelfMatched.slice(0, 40).forEach((f) => {
+    allFileMatches.slice(0, 60).forEach(({ file, bookName }) => {
       appendRow(
-        { kind: 'file', label: f.name, sub: f.relativePath || f.path, path: f.path },
-        (f.ext || '').replace('.', '').toUpperCase(),
+        { kind: 'file', label: file.name, sub: `${bookName} / ${file.relativePath || file.name}`, path: file.path },
+        bookName.length > 6 ? `${bookName.slice(0, 6)}…` : bookName,
       );
     });
   }
 
   if (!quickItems.length) {
-    listEl.innerHTML = '<div class="list-empty">暂无匹配文档，可点击右上角“选单文件”或直接粘贴路径打开</div>';
+    listEl.innerHTML = '<div class="list-empty">暂无匹配内容，可切换到「浏览磁盘」或粘贴本地路径打开</div>';
+  }
+}
+
+async function loadQuickDiskBrowser(dirPath: string) {
+  const listEl = $('quick-switch-list');
+  listEl.innerHTML = '<div class="list-empty">正在读取磁盘目录...</div>';
+  try {
+    const res = await callServer<any>('app_list_dirs', {
+      ...(dirPath ? { dirPath } : {}),
+      includeFiles: true,
+    });
+    quickDiskCurrentPath = res.currentPath || '';
+    quickDiskParentPath = res.parentPath ?? null;
+
+    $('quick-disk-path').textContent = quickDiskCurrentPath || '此电脑（常用目录与本地磁盘）';
+    ($('btn-quick-disk-up') as HTMLButtonElement).disabled = res.isRoot;
+    ($('btn-quick-disk-open-book') as HTMLButtonElement).disabled = !quickDiskCurrentPath;
+    $('quick-footer-hint').textContent = quickDiskCurrentPath
+      ? `含 ${res.novelFileCount || 0} 个 .txt/.md，点击文件可直接打开`
+      : '选择盘符或文件夹进入浏览';
+
+    listEl.innerHTML = '';
+
+    if (res.quickDirs?.length) {
+      const lbl = document.createElement('div');
+      lbl.className = 'dir-section-label';
+      lbl.textContent = '常用文件夹';
+      listEl.appendChild(lbl);
+      for (const d of res.quickDirs) {
+        const item = document.createElement('div');
+        item.className = 'dir-entry';
+        item.textContent = `📁 ${d.name}`;
+        item.addEventListener('click', () => loadQuickDiskBrowser(d.path));
+        listEl.appendChild(item);
+      }
+    }
+
+    if (res.dirs?.length) {
+      const lbl = document.createElement('div');
+      lbl.className = 'dir-section-label';
+      lbl.textContent = res.isRoot ? '本地磁盘' : '子文件夹';
+      listEl.appendChild(lbl);
+      for (const d of res.dirs) {
+        const item = document.createElement('div');
+        item.className = 'dir-entry';
+        item.textContent = `📁 ${d.name}`;
+        item.addEventListener('click', () => loadQuickDiskBrowser(d.path));
+        listEl.appendChild(item);
+      }
+    }
+
+    if (res.files?.length) {
+      const lbl = document.createElement('div');
+      lbl.className = 'dir-section-label';
+      lbl.textContent = '本目录小说文件';
+      listEl.appendChild(lbl);
+      for (const f of res.files) {
+        const item = document.createElement('div');
+        item.className = 'dir-entry-file';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'tree-file-name';
+        nameEl.textContent = f.name;
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = (f.ext || '').replace('.', '').toUpperCase();
+        item.appendChild(nameEl);
+        item.appendChild(badge);
+        item.addEventListener('click', async () => {
+          closeQuickSwitch();
+          await openNovelFile(f.path, undefined, { registerFolder: true });
+        });
+        listEl.appendChild(item);
+      }
+    }
+
+    if (!res.quickDirs?.length && !res.dirs?.length && !res.files?.length) {
+      listEl.innerHTML = '<div class="list-empty">该目录下没有子文件夹或 .txt/.md 文件</div>';
+    }
+  } catch (err: any) {
+    listEl.innerHTML = `<div class="list-empty">${err.message}</div>`;
+  }
+}
+
+function switchQuickMode(mode: 'global' | 'search' | 'disk', focusInput = true, initialDiskPath?: string) {
+  quickMode = mode;
+  syncQuickModeChrome();
+  if (mode === 'global') {
+    if (state.activeFolder) {
+      globalExpandedKeys.add(`book:${normFolderKey(state.activeFolder)}`);
+    }
+    loadGlobalBookshelf(false);
+  } else if (mode === 'search') {
+    renderQuickSearchTab();
+    if (!globalBooksCache) loadGlobalBookshelf(false);
+    if (focusInput) {
+      requestAnimationFrame(() => ($('input-quick-search') as HTMLInputElement).focus());
+    }
+  } else {
+    loadQuickDiskBrowser(initialDiskPath !== undefined ? initialDiskPath : quickDiskCurrentPath || state.activeFolder || '');
   }
 }
 
@@ -1809,19 +2823,19 @@ async function executeQuickItem(idx: number) {
   closeQuickSwitch();
   if (item.kind === 'path') {
     await addFolderPath(item.path);
+  } else if (item.kind === 'book') {
+    await openBookFolderAsTab(item.path, item.label);
   } else {
     await openNovelFile(item.path);
   }
 }
 
-function openQuickSwitch() {
+function openQuickSwitch(mode: 'global' | 'search' | 'disk' = 'global', initialDiskPath?: string) {
   quickSelectedIdx = 0;
   ($('input-quick-search') as HTMLInputElement).value = '';
+  $('btn-quick-open-path').classList.add('hidden');
   $('quick-modal-backdrop').classList.remove('hidden');
-  renderQuickSwitchList();
-  requestAnimationFrame(() => {
-    ($('input-quick-search') as HTMLInputElement).focus();
-  });
+  switchQuickMode(mode, mode === 'search', initialDiskPath);
 }
 
 async function activateFolder(folderPath: string) {
@@ -1846,7 +2860,15 @@ async function removeFolder(folderPath: string) {
   state.isBusy = true;
   try {
     const res = await callServer<any>('app_remove_folder', { folderPath });
-    state.stateVersion = res.stateVersion || state.stateVersion;
+    const removedKey = normFolderKey(folderPath);
+    delete state.expandedDirs[removedKey];
+    state.openBooks = state.openBooks.filter((b) => normFolderKey(b.folderPath) !== removedKey);
+    if (state.activeBookId && !state.openBooks.some((b) => b.id === state.activeBookId)) {
+      state.activeBookId = state.openBooks[0]?.id || null;
+    }
+    globalBooksCache = null;
+
+    state.stateVersion = Math.max(state.stateVersion, res.stateVersion || 0);
     state.folders = res.folders || [];
     state.activeFolder = res.activeFolder || null;
     state.activeFile = res.activeFile || null;
@@ -1858,6 +2880,7 @@ async function removeFolder(folderPath: string) {
       state.isWriting = false;
       state.writerDirty = false;
     }
+    renderBookTabs();
     renderFolders();
     renderFileTree();
     renderReader();
@@ -2165,11 +3188,13 @@ async function createNewFile(rawName: string) {
     state.activeFile = res.chapter.file.path;
     state.isWriting = true;
     state.writerDirty = false;
+    globalBooksCache = null;
     ($('writer-textarea') as HTMLTextAreaElement).value = res.chapter.chapterText;
     ($('input-new-file') as HTMLInputElement).value = '';
     $('new-file-row').classList.add('hidden');
 
     upsertAndActivateTabFromPayload(res.chapter);
+    renderBookTabs();
     renderFileTree();
     renderReader();
     if (window.innerWidth < 820) {
@@ -2192,10 +3217,13 @@ async function createNewFile(rawName: string) {
 async function openNovelFile(
   filePath: string,
   chapterIndex?: number,
-  opts?: { replaceActiveTab?: boolean; forceNewTab?: boolean; forceReload?: boolean },
+  opts?: { replaceActiveTab?: boolean; forceNewTab?: boolean; forceReload?: boolean; registerFolder?: boolean },
 ) {
   const pathLower = filePath.toLowerCase();
-  if (!opts?.replaceActiveTab && !opts?.forceNewTab) {
+  const owningOpenBook = findOpenBookForFile(filePath);
+  const inDifferentOpenBook = Boolean(owningOpenBook && owningOpenBook.id !== state.activeBookId);
+
+  if (!inDifferentOpenBook && !opts?.replaceActiveTab && !opts?.forceNewTab) {
     const existing = state.openTabs.find(
       (t) =>
         t.filePath.toLowerCase() === pathLower &&
@@ -2220,7 +3248,7 @@ async function openNovelFile(
   }
 
   cancelPendingScrollSave();
-  if (opts?.replaceActiveTab) {
+  if (opts?.replaceActiveTab && !inDifferentOpenBook) {
     if (state.isWriting && state.writerDirty) {
       await saveWriterText(false);
     }
@@ -2228,29 +3256,76 @@ async function openNovelFile(
     state.writerAutoSaved = false;
   } else {
     await stashCurrentTabState();
+    syncActiveBookSnapshot();
     state.writerDirty = false;
     state.writerAutoSaved = false;
   }
 
   state.isBusy = true;
   try {
-    const payload = await callServer<ChapterPayload & { recentFiles?: RecentFileItem[] }>('app_open_file', {
+    const payload = await callServer<
+      ChapterPayload & {
+        recentFiles?: RecentFileItem[];
+        activeFolder?: string | null;
+        folders?: FolderItem[];
+        scan?: { root: TreeNode; flatFiles: TreeNode[]; truncated: boolean } | null;
+      }
+    >('app_open_file', {
       filePath,
       ...(typeof chapterIndex === 'number' ? { chapterIndex } : {}),
+      includeScan: inDifferentOpenBook || Boolean(opts?.registerFolder),
+      ...(opts?.registerFolder ? { registerFolder: true } : {}),
     });
-    state.stateVersion = payload.stateVersion;
+
+    state.stateVersion = Math.max(state.stateVersion, payload.stateVersion);
     if (payload.recentFiles) state.recentFiles = payload.recentFiles;
+    if (payload.folders) state.folders = payload.folders;
+
+    const targetFolder = payload.activeFolder || state.activeFolder;
+    const switchedBook =
+      Boolean(targetFolder) &&
+      (!state.activeBookId || normFolderKey(targetFolder!) !== state.activeBookId);
+
+    if (switchedBook && targetFolder) {
+      const targetBk = ensureBookTab(targetFolder);
+      state.activeBookId = targetBk.id;
+      state.activeFolder = targetFolder;
+      state.openTabs = Array.isArray(targetBk.openTabs) ? [...targetBk.openTabs] : [];
+      state.activeTabId = targetBk.activeTabId || null;
+      if (payload.scan !== undefined) state.scan = payload.scan;
+      if (opts?.registerFolder) globalBooksCache = null;
+    } else if (payload.scan !== undefined) {
+      state.scan = payload.scan;
+      if (targetFolder) state.activeFolder = targetFolder;
+    }
+
     state.activeFile = payload.file.path;
     state.chapter = payload;
+
+    const existingInTarget =
+      !opts?.forceNewTab && !opts?.replaceActiveTab
+        ? state.openTabs.find(
+            (t) =>
+              t.filePath.toLowerCase() === payload.file.path.toLowerCase() &&
+              t.chapterIndex === payload.chapterIndex,
+          )
+        : null;
+
     if (state.isWriting) {
-      ($('writer-textarea') as HTMLTextAreaElement).value = payload.chapterText;
+      ($('writer-textarea') as HTMLTextAreaElement).value =
+        existingInTarget?.writerDraftText ?? payload.chapterText;
+      if (existingInTarget?.writerDirty) state.writerDirty = true;
     }
+
     upsertAndActivateTabFromPayload(payload, {
-      replaceActive: Boolean(opts?.replaceActiveTab),
+      replaceActive: Boolean(opts?.replaceActiveTab) && !switchedBook,
       forceNew: Boolean(opts?.forceNewTab),
     });
+    renderBookTabs();
+    renderFolders();
+    renderFileTree();
     renderReader();
-    restoreScrollRatio(payload.scrollRatio || 0);
+    restoreScrollRatio(existingInTarget?.scrollRatio || payload.scrollRatio || 0);
     if (window.innerWidth < 820) {
       state.drawerOpenMobile = false;
       updateDrawerLayout();
@@ -2548,11 +3623,12 @@ function formatQuoteBlock(selectedText: string): string {
 function positionSelectionToolbar(rect: DOMRect) {
   const toolbar = $('selection-toolbar');
   const tbRect = toolbar.getBoundingClientRect();
+  const minTop = state.openBooks.length ? 80 : 50;
   let top = rect.top - tbRect.height - 8;
-  if (top < 78) {
+  if (top < minTop) {
     top = rect.bottom + 8;
   }
-  top = Math.max(78, Math.min(top, window.innerHeight - tbRect.height - 8));
+  top = Math.max(minTop, Math.min(top, window.innerHeight - tbRect.height - 8));
   const left = Math.min(
     Math.max(8, rect.left + rect.width / 2 - tbRect.width / 2),
     Math.max(8, window.innerWidth - tbRect.width - 8),
@@ -2602,6 +3678,9 @@ function handleSelectionCheck() {
   const toolbar = $('selection-toolbar');
   toolbar.classList.remove('hidden');
   $('btn-sel-quote').classList.toggle('hidden', !state.canUpdateContext);
+  $('btn-sel-quote').textContent = state.attachedQuotes.length
+    ? `加入引用 (${state.attachedQuotes.length})`
+    : '加入引用';
   $('btn-sel-ai').classList.toggle('hidden', !state.canMessage);
 
   positionSelectionToolbar(rect);
@@ -2661,35 +3740,198 @@ async function sendChapterNotesToAi() {
   }
 }
 
-async function attachQuoteToContext() {
-  if (!state.selectedText || !state.canUpdateContext) return;
-  const formatted = formatQuoteBlock(state.selectedText);
-  try {
-    await app.updateModelContext({
-      content: [{ type: 'text', text: formatted }],
+function formatQuoteItem(item: QuoteItem): string {
+  return [
+    '[失重灵感引用]',
+    `文件：${item.filePath}`,
+    `章节：${item.chapterTitle}（第 ${item.chapterIndex + 1}/${item.totalChapters} 章）`,
+    '引用原文：',
+    '```text',
+    item.text,
+    '```',
+  ].join('\n');
+}
+
+function formatAllQuotesText(items: QuoteItem[]): string {
+  if (!items.length) return '';
+  if (items.length === 1) return formatQuoteItem(items[0]);
+  const blocks = items.map((item, idx) => `${idx + 1}. ${formatQuoteItem(item)}`).join('\n\n');
+  return `[失重灵感多段引用]（共 ${items.length} 段，请结合以下全部引用片段处理）\n\n${blocks}`;
+}
+
+async function syncQuotesToModelContext() {
+  if (!state.canUpdateContext) return;
+  const text = formatAllQuotesText(state.attachedQuotes);
+  await app.updateModelContext({
+    content: text ? [{ type: 'text', text }] : [],
+  });
+}
+
+function renderQuoteBanner() {
+  const banner = $('quote-banner');
+  const list = $('quote-chips-list');
+  const toggleBtn = $('btn-toggle-quotes');
+  const sendBtn = $('btn-send-quotes');
+  const sendBox = $('quote-send-box');
+  const items = state.attachedQuotes;
+
+  if (!items.length) {
+    state.quoteExpanded = false;
+    banner.classList.add('hidden');
+    banner.classList.remove('expanded');
+    sendBox.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+
+  banner.classList.remove('hidden');
+  banner.classList.toggle('expanded', state.quoteExpanded);
+  $('quote-banner-text').textContent =
+    items.length === 1 ? '已引用 1 段到对话上下文' : `已引用 ${items.length} 段到对话上下文（可继续划词添加）`;
+
+  toggleBtn.classList.remove('hidden');
+  toggleBtn.textContent = state.quoteExpanded ? '收起' : '展开明细';
+  sendBtn.classList.toggle('hidden', !state.canMessage);
+
+  list.innerHTML = '';
+  items.forEach((item, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'quote-chip';
+    chip.title = `${item.fileName} · ${item.chapterTitle}\n${item.text}\n（点击跳转定位）`;
+
+    const body = document.createElement('div');
+    body.className = 'quote-chip-body';
+
+    const src = document.createElement('span');
+    src.className = 'quote-chip-src';
+    const shortBook = item.fileName.replace(/\.(md|txt)$/i, '');
+    const shortTitle =
+      item.chapterTitle && item.chapterTitle !== '全文'
+        ? `${shortBook}·${item.chapterTitle}`
+        : shortBook;
+    src.textContent = `${idx + 1}. ${shortTitle}`;
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'quote-chip-text';
+    const flat = item.text.replace(/\s+/g, ' ');
+    textSpan.textContent = state.quoteExpanded
+      ? flat
+      : flat.length > 26
+        ? `${flat.slice(0, 26)}…`
+        : flat;
+
+    body.appendChild(src);
+    body.appendChild(textSpan);
+    body.addEventListener('click', async () => {
+      await openNovelFile(item.filePath, item.chapterIndex);
+      if (!state.isWriting) {
+        requestAnimationFrame(() => scrollToAndFlashText(item.text));
+      }
     });
-    state.attachedQuote = state.selectedText;
-    const preview =
-      state.selectedText.length > 42
-        ? `${state.selectedText.slice(0, 42)}…`
-        : state.selectedText;
-    $('quote-banner-text').textContent = `已引用到对话：「${preview}」`;
-    $('quote-banner').classList.remove('hidden');
+
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'quote-chip-remove';
+    removeBtn.type = 'button';
+    removeBtn.title = '移除此段引用';
+    removeBtn.textContent = '×';
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeQuoteItem(item.id);
+    });
+
+    chip.appendChild(body);
+    chip.appendChild(removeBtn);
+    list.appendChild(chip);
+  });
+}
+
+async function attachQuoteToContext() {
+  if (!state.selectedText || !state.chapter || !state.canUpdateContext) return;
+  const ch = state.chapter;
+  const text = state.selectedText.trim();
+  if (!text) return;
+
+  const isDup = state.attachedQuotes.some(
+    (q) =>
+      q.filePath.toLowerCase() === ch.file.path.toLowerCase() &&
+      q.chapterIndex === ch.chapterIndex &&
+      q.text === text,
+  );
+  if (isDup) {
     hideSelectionToolbar();
-    showToast('已引用到对话上下文，可直接输入你的要求');
+    window.getSelection()?.removeAllRanges();
+    showToast('该片段已在引用列表中');
+    return;
+  }
+
+  const nextItem: QuoteItem = {
+    id: `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    filePath: ch.file.path,
+    fileName: ch.file.name,
+    chapterIndex: ch.chapterIndex,
+    chapterTitle: ch.chapterTitle,
+    totalChapters: ch.chapters.length,
+    text,
+  };
+  const nextQuotes = [...state.attachedQuotes, nextItem];
+  const prevQuotes = state.attachedQuotes;
+  state.attachedQuotes = nextQuotes;
+
+  try {
+    await syncQuotesToModelContext();
+    renderQuoteBanner();
+    hideSelectionToolbar();
+    window.getSelection()?.removeAllRanges();
+    showToast(
+      nextQuotes.length === 1
+        ? '已加入引用，可继续选择其他段落叠加引用'
+        : `已加入第 ${nextQuotes.length} 段引用，可继续添加或直接提问`,
+    );
   } catch (err: any) {
+    state.attachedQuotes = prevQuotes;
     showToast(`引用失败: ${err.message}`);
   }
 }
 
+async function removeQuoteItem(quoteId: string) {
+  state.attachedQuotes = state.attachedQuotes.filter((q) => q.id !== quoteId);
+  renderQuoteBanner();
+  try {
+    await syncQuotesToModelContext();
+  } catch {
+    // Non-fatal UI sync failure
+  }
+}
+
 async function clearAttachedQuote() {
+  state.attachedQuotes = [];
+  renderQuoteBanner();
   if (!state.canUpdateContext) return;
   try {
     await app.updateModelContext({ content: [] });
-    state.attachedQuote = '';
-    $('quote-banner').classList.add('hidden');
   } catch {
-    $('quote-banner').classList.add('hidden');
+    // Ignore host clear error
+  }
+}
+
+async function sendAttachedQuotesToAi(instruction: string) {
+  if (!state.attachedQuotes.length || !state.canMessage) return;
+  const cleanPrompt = instruction.trim();
+  if (!cleanPrompt) {
+    showToast('请输入对引用片段的处理要求');
+    return;
+  }
+  const fullMessage = `${formatAllQuotesText(state.attachedQuotes)}\n\n请结合以上 ${state.attachedQuotes.length} 段引用原文按要求处理（如需改写正文请逐段调用 novel_edit_passage 同步到阅读器）：\n${cleanPrompt}`;
+  try {
+    await app.sendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: fullMessage }],
+    });
+    ($('input-quotes-prompt') as HTMLInputElement).value = '';
+    $('quote-send-box').classList.add('hidden');
+    showToast(`已将 ${state.attachedQuotes.length} 段引用连同要求发给 AI`);
+  } catch (err: any) {
+    showToast(`发送失败: ${err.message}`);
   }
 }
 
@@ -2804,14 +4046,23 @@ function setupDomListeners() {
     });
   });
 
-  // Topbar actions
-  $('btn-quick-switch').addEventListener('click', openQuickSwitch);
-  $('btn-topbar-quick').addEventListener('click', openQuickSwitch);
+  // Topbar & top-level book tab actions
+  $('btn-new-book-tab').addEventListener('click', () => openQuickSwitch('global'));
+  const bookTabStrip = $('book-tab-strip');
+  bookTabStrip.addEventListener(
+    'wheel',
+    (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        bookTabStrip.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    },
+    { passive: false },
+  );
   $('btn-top-prev').addEventListener('click', goPrevChapter);
   $('btn-top-next').addEventListener('click', goNextChapter);
   $('btn-search').addEventListener('click', openSearchModal);
   $('btn-send-all-notes').addEventListener('click', sendChapterNotesToAi);
-  $('btn-pick-folder').addEventListener('click', pickFolder);
   $('btn-drawer-pick').addEventListener('click', pickFolder);
   $('btn-welcome-pick').addEventListener('click', pickFolder);
   $('btn-drawer-pick-file').addEventListener('click', pickSingleFile);
@@ -2819,7 +4070,7 @@ function setupDomListeners() {
   $('btn-drawer-browse').addEventListener('click', () => openDirBrowser(state.activeFolder || ''));
   $('btn-welcome-browse').addEventListener('click', () => openDirBrowser(state.activeFolder || ''));
 
-  // Quick Switch modal events
+  // Global Book Switcher & Directory Browser modal events
   $('btn-quick-close').addEventListener('click', closeQuickSwitch);
   $('quick-modal-backdrop').addEventListener('click', (e) => {
     if (e.target === $('quick-modal-backdrop')) closeQuickSwitch();
@@ -2828,27 +4079,56 @@ function setupDomListeners() {
     closeQuickSwitch();
     await pickSingleFile();
   });
+  $('btn-quick-pick-folder').addEventListener('click', async () => {
+    closeQuickSwitch();
+    await pickFolder();
+  });
   $('btn-quick-open-path').addEventListener('click', async () => {
     const val = ($('input-quick-search') as HTMLInputElement).value;
     closeQuickSwitch();
     await addFolderPath(val);
   });
+  document.querySelectorAll<HTMLButtonElement>('.quick-mode-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.quickMode as 'global' | 'search' | 'disk';
+      switchQuickMode(mode);
+    });
+  });
+  $('btn-quick-refresh-global').addEventListener('click', () => {
+    loadGlobalBookshelf(true);
+  });
+  $('btn-quick-disk-up').addEventListener('click', () => {
+    if (quickDiskParentPath !== null) loadQuickDiskBrowser(quickDiskParentPath);
+  });
+  $('btn-quick-disk-open-book').addEventListener('click', async () => {
+    if (!quickDiskCurrentPath) return;
+    closeQuickSwitch();
+    await openBookFolderAsTab(quickDiskCurrentPath);
+  });
   $('input-quick-search').addEventListener('input', () => {
     quickSelectedIdx = 0;
-    renderQuickSwitchList();
+    const val = ($('input-quick-search') as HTMLInputElement).value.trim();
+    if (val && quickMode !== 'search') {
+      switchQuickMode('search', false);
+    }
+    if (quickMode === 'search') {
+      renderQuickSearchTab();
+    } else if (quickMode === 'global') {
+      renderGlobalDirectoryTab();
+    }
   });
   $('input-quick-search').addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (quickItems.length) {
         quickSelectedIdx = (quickSelectedIdx + 1) % quickItems.length;
-        renderQuickSwitchList();
+        renderQuickSearchTab();
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (quickItems.length) {
         quickSelectedIdx = (quickSelectedIdx - 1 + quickItems.length) % quickItems.length;
-        renderQuickSwitchList();
+        renderQuickSearchTab();
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -2892,6 +4172,8 @@ function setupDomListeners() {
     if (e.key === 'Enter') addFolderPath(($('input-welcome-path') as HTMLInputElement).value);
   });
 
+  $('btn-locate-active-file').addEventListener('click', locateActiveFileInTree);
+  $('btn-collapse-all-dirs').addEventListener('click', toggleAllDirsInTree);
   $('btn-refresh-folder').addEventListener('click', () => {
     if (state.activeFolder) activateFolder(state.activeFolder);
   });
@@ -3004,13 +4286,6 @@ function setupDomListeners() {
   $('input-file-search').addEventListener('input', renderFileTree);
   $('input-toc-search').addEventListener('input', renderToc);
 
-  // Edit mode toggle
-  document.querySelectorAll<HTMLButtonElement>('[data-edit-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      persistPrefs({ editMode: btn.dataset.editMode as 'review' | 'direct' }, true).catch(() => {});
-    });
-  });
-
   // Undo / Redo
   $('btn-undo').addEventListener('click', () => {
     if (state.chapter) resolveEdit('undo', state.chapter.file.path, state.chapter.chapterIndex);
@@ -3120,7 +4395,7 @@ function setupDomListeners() {
   });
 
   // Multi-tab bar controls
-  $('btn-new-tab').addEventListener('click', openQuickSwitch);
+  $('btn-new-tab').addEventListener('click', () => openQuickSwitch('search'));
   const tabStrip = $('tab-strip');
   tabStrip.addEventListener(
     'wheel',
@@ -3150,7 +4425,7 @@ function setupDomListeners() {
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      if ($('quick-modal-backdrop').classList.contains('hidden')) openQuickSwitch();
+      if ($('quick-modal-backdrop').classList.contains('hidden')) openQuickSwitch('search');
       else closeQuickSwitch();
       return;
     }
@@ -3258,6 +4533,25 @@ function setupDomListeners() {
 
   $('btn-sel-quote').addEventListener('click', attachQuoteToContext);
   $('btn-clear-quote').addEventListener('click', clearAttachedQuote);
+  $('btn-toggle-quotes').addEventListener('click', () => {
+    state.quoteExpanded = !state.quoteExpanded;
+    renderQuoteBanner();
+  });
+  $('btn-send-quotes').addEventListener('click', () => {
+    const box = $('quote-send-box');
+    const hidden = box.classList.toggle('hidden');
+    if (!hidden) {
+      ($('input-quotes-prompt') as HTMLInputElement).focus();
+    }
+  });
+  $('btn-quotes-prompt-send').addEventListener('click', () =>
+    sendAttachedQuotesToAi(($('input-quotes-prompt') as HTMLInputElement).value),
+  );
+  $('input-quotes-prompt').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      sendAttachedQuotesToAi(($('input-quotes-prompt') as HTMLInputElement).value);
+    }
+  });
   $('btn-sel-ai').addEventListener('click', (e) => {
     e.stopPropagation();
     $('sel-note-box').classList.add('hidden');

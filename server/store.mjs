@@ -98,6 +98,9 @@ export class NovelStore {
       notes: loaded.notes && typeof loaded.notes === 'object' ? loaded.notes : {},
       openTabs: Array.isArray(loaded.openTabs) ? loaded.openTabs : [],
       activeTabId: typeof loaded.activeTabId === 'string' ? loaded.activeTabId : null,
+      openBooks: Array.isArray(loaded.openBooks) ? loaded.openBooks : [],
+      activeBookId: typeof loaded.activeBookId === 'string' ? loaded.activeBookId : null,
+      expandedDirs: loaded.expandedDirs && typeof loaded.expandedDirs === 'object' ? loaded.expandedDirs : {},
     };
   }
 
@@ -125,6 +128,9 @@ export class NovelStore {
       recentHighlights: this.state.recentHighlights,
       openTabs: this.state.openTabs,
       activeTabId: this.state.activeTabId,
+      openBooks: this.state.openBooks,
+      activeBookId: this.state.activeBookId,
+      expandedDirs: this.state.expandedDirs,
     };
   }
 
@@ -154,6 +160,17 @@ export class NovelStore {
   removeFolder(folderPath) {
     const key = normalizePathKey(folderPath);
     this.state.folders = this.state.folders.filter((f) => normalizePathKey(f.path) !== key);
+    if (this.state.expandedDirs && key in this.state.expandedDirs) {
+      delete this.state.expandedDirs[key];
+    }
+    if (Array.isArray(this.state.openBooks)) {
+      this.state.openBooks = this.state.openBooks.filter(
+        (b) => normalizePathKey(b.folderPath || '') !== key,
+      );
+      if (this.state.activeBookId && !this.state.openBooks.some((b) => b.id === this.state.activeBookId)) {
+        this.state.activeBookId = this.state.openBooks[0]?.id || null;
+      }
+    }
     if (this.state.activeFolder && normalizePathKey(this.state.activeFolder) === key) {
       this.state.activeFolder = this.state.folders[0]?.path || null;
     }
@@ -266,6 +283,64 @@ export class NovelStore {
       }));
     this.state.openTabs = sanitized;
     this.state.activeTabId = typeof activeTabId === 'string' ? activeTabId : null;
+    this._persist(false);
+  }
+
+  saveBooks(openBooks, activeBookId) {
+    if (!Array.isArray(openBooks)) return;
+    const sanitizedBooks = openBooks
+      .filter((b) => b && typeof b.folderPath === 'string' && b.folderPath.trim())
+      .slice(0, 12)
+      .map((b) => {
+        const resolvedFolder = path.resolve(b.folderPath);
+        const bookTabs = Array.isArray(b.openTabs)
+          ? b.openTabs
+              .filter((t) => t && typeof t.filePath === 'string' && t.filePath.trim())
+              .slice(0, 15)
+              .map((t) => ({
+                id: String(t.id || crypto.randomUUID()),
+                filePath: path.resolve(t.filePath),
+                fileName: String(t.fileName || path.basename(t.filePath)),
+                chapterIndex: Math.max(0, Math.floor(Number(t.chapterIndex) || 0)),
+                chapterTitle: String(t.chapterTitle || ''),
+                scrollRatio: Math.min(1, Math.max(0, Number(t.scrollRatio) || 0)),
+              }))
+          : [];
+        return {
+          id: String(b.id || normalizePathKey(resolvedFolder)),
+          folderPath: resolvedFolder,
+          name: String(b.name || path.basename(resolvedFolder) || resolvedFolder),
+          activeFile: typeof b.activeFile === 'string' && b.activeFile.trim() ? path.resolve(b.activeFile) : null,
+          activeChapterIndex: Math.max(0, Math.floor(Number(b.activeChapterIndex) || 0)),
+          openTabs: bookTabs,
+          activeTabId:
+            typeof b.activeTabId === 'string' && bookTabs.some((t) => t.id === b.activeTabId)
+              ? b.activeTabId
+              : bookTabs[0]?.id || null,
+        };
+      });
+    this.state.openBooks = sanitizedBooks;
+    this.state.activeBookId =
+      typeof activeBookId === 'string' && sanitizedBooks.some((b) => b.id === activeBookId)
+        ? activeBookId
+        : sanitizedBooks[0]?.id || null;
+    this._persist(false);
+  }
+
+  saveExpandedDirs(folderPath, dirs) {
+    if (!folderPath || !Array.isArray(dirs)) return;
+    const key = normalizePathKey(folderPath);
+    const cleaned = Array.from(
+      new Set(
+        dirs
+          .filter((d) => typeof d === 'string' && d.trim())
+          .map((d) => d.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')),
+      ),
+    ).slice(0, 500);
+    if (!this.state.expandedDirs || typeof this.state.expandedDirs !== 'object') {
+      this.state.expandedDirs = {};
+    }
+    this.state.expandedDirs[key] = cleaned;
     this._persist(false);
   }
 

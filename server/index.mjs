@@ -224,10 +224,114 @@ async function buildBootstrapPayload() {
     store.saveTabs(cleanedTabs, nextActiveTabId);
   }
 
+  // Clean or synthesize top-level openBooks so multi-book tabs stay valid across restarts
+  const rawBooks = Array.isArray(summary.openBooks) ? summary.openBooks : [];
+  let cleanedBooks = rawBooks
+    .filter((b) => b && typeof b.folderPath === 'string' && fs.existsSync(b.folderPath))
+    .map((b) => {
+      const resolvedFolder = path.resolve(b.folderPath);
+      const bookTabs = Array.isArray(b.openTabs)
+        ? b.openTabs.filter((t) => t && typeof t.filePath === 'string' && fs.existsSync(t.filePath))
+        : [];
+      const activeFile =
+        typeof b.activeFile === 'string' && fs.existsSync(b.activeFile) ? path.resolve(b.activeFile) : null;
+      const activeTabId =
+        typeof b.activeTabId === 'string' && bookTabs.some((t) => t.id === b.activeTabId)
+          ? b.activeTabId
+          : bookTabs[0]?.id || null;
+      return {
+        id: String(b.id || normalizePathKey(resolvedFolder)),
+        folderPath: resolvedFolder,
+        name: String(b.name || path.basename(resolvedFolder) || resolvedFolder),
+        activeFile,
+        activeChapterIndex: Math.max(0, Math.floor(Number(b.activeChapterIndex) || 0)),
+        openTabs: bookTabs,
+        activeTabId,
+      };
+    });
+
+  let nextActiveBookId =
+    typeof summary.activeBookId === 'string' && cleanedBooks.some((b) => b.id === summary.activeBookId)
+      ? summary.activeBookId
+      : null;
+
+  if (cleanedBooks.length === 0 && (summary.activeFolder && fs.existsSync(summary.activeFolder) || cleanedTabs.length > 0)) {
+    const bookMap = new Map();
+    const ensureBook = (folderPath) => {
+      const resolved = path.resolve(folderPath);
+      const id = normalizePathKey(resolved);
+      if (!bookMap.has(id)) {
+        bookMap.set(id, {
+          id,
+          folderPath: resolved,
+          name: path.basename(resolved) || resolved,
+          activeFile: null,
+          activeChapterIndex: 0,
+          openTabs: [],
+          activeTabId: null,
+        });
+      }
+      return bookMap.get(id);
+    };
+
+    if (summary.activeFolder && fs.existsSync(summary.activeFolder)) {
+      ensureBook(summary.activeFolder);
+    }
+    for (const tab of cleanedTabs) {
+      const pf = resolveParentFolderForFile(tab.filePath);
+      if (fs.existsSync(pf)) {
+        const bk = ensureBook(pf);
+        bk.openTabs.push(tab);
+        if (tab.id === nextActiveTabId) {
+          bk.activeTabId = tab.id;
+          bk.activeFile = tab.filePath;
+          bk.activeChapterIndex = tab.chapterIndex;
+        }
+      }
+    }
+    for (const bk of bookMap.values()) {
+      if (!bk.activeTabId && bk.openTabs.length > 0) {
+        bk.activeTabId = bk.openTabs[0].id;
+      }
+      if (!bk.activeFile && bk.activeTabId) {
+        const t = bk.openTabs.find((x) => x.id === bk.activeTabId);
+        if (t) {
+          bk.activeFile = t.filePath;
+          bk.activeChapterIndex = t.chapterIndex;
+        }
+      }
+    }
+    cleanedBooks = Array.from(bookMap.values());
+    if (activeChapter?.file?.path) {
+      const pf = resolveParentFolderForFile(activeChapter.file.path);
+      const pfId = normalizePathKey(pf);
+      nextActiveBookId = bookMap.has(pfId) ? pfId : cleanedBooks[0]?.id || null;
+    } else if (summary.activeFolder) {
+      const afId = normalizePathKey(summary.activeFolder);
+      nextActiveBookId = bookMap.has(afId) ? afId : cleanedBooks[0]?.id || null;
+    } else {
+      nextActiveBookId = cleanedBooks[0]?.id || null;
+    }
+    if (cleanedBooks.length > 0) {
+      store.saveBooks(cleanedBooks, nextActiveBookId);
+    }
+  } else if (cleanedBooks.length !== rawBooks.length || nextActiveBookId !== summary.activeBookId) {
+    if (!nextActiveBookId && cleanedBooks.length > 0) {
+      const afId = summary.activeFolder ? normalizePathKey(summary.activeFolder) : null;
+      nextActiveBookId =
+        (afId && cleanedBooks.find((b) => normalizePathKey(b.folderPath) === afId)?.id) ||
+        cleanedBooks[0].id;
+    }
+    store.saveBooks(cleanedBooks, nextActiveBookId);
+  }
+
   return {
     ...summary,
     openTabs: cleanedTabs,
     activeTabId: nextActiveTabId,
+    openBooks: cleanedBooks,
+    activeBookId: nextActiveBookId,
+    expandedDirs: summary.expandedDirs || {},
     scan,
     activeChapter,
   };
@@ -655,14 +759,16 @@ server.registerTool(
 server.registerTool(
   'app_list_dirs',
   {
-    description: '列出本地磁盘盘符、常用目录或指定文件夹下的子目录，用于在侧栏内直接浏览并选择本地文件夹',
+    description: '列出本地磁盘盘符、常用目录或指定文件夹下的子目录（可选同时列出 .txt/.md 小说文件），用于在应用内全局浏览目录',
     inputSchema: z.object({
       dirPath: z.string().nullish(),
+      includeFiles: z.boolean().optional(),
     }),
     _meta: APP_ONLY_META,
   },
   async (args = {}) => {
     const raw = typeof args.dirPath === 'string' ? args.dirPath.trim() : '';
+    const includeFiles = Boolean(args.includeFiles);
     if (!raw) {
       const home = os.homedir();
       const quickCandidates = [
@@ -702,6 +808,7 @@ server.registerTool(
           parentPath: null,
           quickDirs,
           dirs: drives,
+          files: [],
           novelFileCount: 0,
         },
         'ok',
@@ -718,6 +825,7 @@ server.registerTool(
 
     const entries = await fs.promises.readdir(resolved, { withFileTypes: true });
     const dirs = [];
+    const files = [];
     let novelFileCount = 0;
 
     for (const entry of entries) {
@@ -733,11 +841,29 @@ server.registerTool(
         const ext = path.extname(entry.name).toLowerCase();
         if (ext === '.txt' || ext === '.md') {
           novelFileCount += 1;
+          if (includeFiles) {
+            const fullPath = path.join(resolved, entry.name);
+            let size = 0;
+            try {
+              size = fs.statSync(fullPath).size;
+            } catch {
+              size = 0;
+            }
+            files.push({
+              name: entry.name,
+              path: fullPath,
+              ext,
+              size,
+            });
+          }
         }
       }
     }
 
     dirs.sort((a, b) => naturalCompare(a.name, b.name));
+    if (includeFiles) {
+      files.sort((a, b) => naturalCompare(a.name, b.name));
+    }
     const parsedRoot = path.parse(resolved).root;
     const isDriveRoot = resolved.toLowerCase() === parsedRoot.toLowerCase();
     const parentPath = isDriveRoot ? '' : path.dirname(resolved);
@@ -749,7 +875,44 @@ server.registerTool(
         parentPath,
         quickDirs: [],
         dirs: dirs.slice(0, 300),
+        files: includeFiles ? files.slice(0, 300) : [],
         novelFileCount,
+      },
+      'ok',
+    );
+  },
+);
+
+server.registerTool(
+  'app_browse_bookshelf',
+  {
+    description: '只读扫描所有书架文件夹的完整目录树与文件列表，用于全局切书与目录浏览（不会改动当前活动书架）',
+    inputSchema: z.object({}),
+    _meta: APP_ONLY_META,
+  },
+  async () => {
+    const folders = Array.isArray(store.state.folders) ? store.state.folders : [];
+    const books = [];
+    for (const f of folders) {
+      if (!f?.path || !fs.existsSync(f.path)) continue;
+      try {
+        const scan = await scanNovelFolder(f.path);
+        books.push({
+          folderPath: path.resolve(f.path),
+          name: f.name || path.basename(f.path) || f.path,
+          root: scan.root,
+          flatFiles: scan.flatFiles,
+          fileCount: scan.flatFiles.length,
+          truncated: scan.truncated,
+        });
+      } catch {
+        // Skip unreadable folder
+      }
+    }
+    return appResult(
+      {
+        books,
+        stateVersion: store.getStateVersion(),
       },
       'ok',
     );
@@ -938,10 +1101,12 @@ server.registerTool(
     inputSchema: z.object({
       filePath: z.string().min(1),
       chapterIndex: z.number().int().min(0).nullish(),
+      includeScan: z.boolean().optional(),
+      registerFolder: z.boolean().optional(),
     }),
     _meta: APP_ONLY_META,
   },
-  async ({ filePath, chapterIndex }) => {
+  async ({ filePath, chapterIndex, includeScan, registerFolder }) => {
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved)) {
       return {
@@ -949,16 +1114,32 @@ server.registerTool(
         isError: true,
       };
     }
-    const parentFolder = resolveParentFolderForFile(resolved);
-    if (store.state.folders.some((f) => normalizePathKey(f.path) === normalizePathKey(parentFolder))) {
+    const prevFolderKey = store.state.activeFolder ? normalizePathKey(store.state.activeFolder) : null;
+    let parentFolder = resolveParentFolderForFile(resolved);
+    const knownFolder = store.state.folders.some(
+      (f) => normalizePathKey(f.path) === normalizePathKey(parentFolder),
+    );
+    if (knownFolder) {
+      store.setActiveFile(resolved, parentFolder);
+    } else if (registerFolder) {
+      parentFolder = store.addOrActivateFolder(parentFolder);
       store.setActiveFile(resolved, parentFolder);
     } else {
       store.setActiveFile(resolved, store.state.activeFolder);
     }
+    const nextFolderKey = store.state.activeFolder ? normalizePathKey(store.state.activeFolder) : null;
+    const folderChanged = nextFolderKey !== prevFolderKey;
+    const scan =
+      (includeScan || folderChanged) && store.state.activeFolder
+        ? await safeScanActiveFolder(store.state.activeFolder)
+        : undefined;
     const payload = await buildChapterPayload(resolved, chapterIndex);
     return appResult(
       {
         ...payload,
+        activeFolder: store.state.activeFolder,
+        folders: store.state.folders,
+        ...(scan !== undefined ? { scan } : {}),
         recentFiles: store.state.recentFiles,
       },
       'ok',
@@ -989,7 +1170,7 @@ server.registerTool(
 server.registerTool(
   'app_save_state',
   {
-    description: '持久化排版偏好、主题模式、编辑模式、当前阅读进度及已打开标签页',
+    description: '持久化排版偏好、主题模式、编辑模式、当前阅读进度、标签页、书本标签页与侧栏文件夹折叠状态',
     inputSchema: z.object({
       prefs: z.record(z.any()).optional(),
       progress: z
@@ -1016,6 +1197,42 @@ server.registerTool(
           activeTabId: z.string().nullable(),
         })
         .optional(),
+      books: z
+        .object({
+          openBooks: z
+            .array(
+              z.object({
+                id: z.string(),
+                folderPath: z.string(),
+                name: z.string(),
+                activeFile: z.string().nullable().optional(),
+                activeChapterIndex: z.number().int().min(0).optional(),
+                openTabs: z
+                  .array(
+                    z.object({
+                      id: z.string(),
+                      filePath: z.string(),
+                      fileName: z.string(),
+                      chapterIndex: z.number().int().min(0),
+                      chapterTitle: z.string(),
+                      scrollRatio: z.number().min(0).max(1).optional(),
+                    }),
+                  )
+                  .max(20)
+                  .optional(),
+                activeTabId: z.string().nullable().optional(),
+              }),
+            )
+            .max(15),
+          activeBookId: z.string().nullable(),
+        })
+        .optional(),
+      expandedDirs: z
+        .object({
+          folderPath: z.string(),
+          dirs: z.array(z.string()).max(500),
+        })
+        .optional(),
     }),
     _meta: APP_ONLY_META,
   },
@@ -1032,6 +1249,12 @@ server.registerTool(
     }
     if (args.tabs) {
       store.saveTabs(args.tabs.openTabs, args.tabs.activeTabId);
+    }
+    if (args.books) {
+      store.saveBooks(args.books.openBooks, args.books.activeBookId);
+    }
+    if (args.expandedDirs) {
+      store.saveExpandedDirs(args.expandedDirs.folderPath, args.expandedDirs.dirs);
     }
     return appResult(
       {

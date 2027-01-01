@@ -9,23 +9,20 @@ A local novel reading and AI-collaborative writing plugin (MCP App) built for **
 ## Key Features
 
 ### 1. Local Bookshelf & Multi-Encoding Chapter Parsing
-- **Native & Built-in Browsing**: Supports native OS folder/file pickers, an in-app disk directory browser, and direct pasting of local paths or `file:///` URIs.
+- **Native & Global Browsing**: The sidebar **Bookshelf** manages local folders, single-file opening, and direct path/URI input; the `+` button in the top-level book tab bar opens a global bookshelf tree, cross-book quick search (`Ctrl+K`), and a disk browser that lists `.txt`/`.md` files.
+- **Persistent Folder Collapse Memory**: Subfolders stay collapsed by default (expanding only the active file's ancestor chain on first open), persist fold states and scroll positions across reloads, and show file count badges plus one-click Locate Active File and Collapse/Expand All buttons.
 - **Lossless Encoding Detection**: Supports `.md` and `.txt` documents with automatic `UTF-8` / `GBK` / `GB18030` detection, preserving original file encodings and line endings (`CRLF` / `LF`) when writing back.
-- **Smart Chapter Splitting & Cross-File Navigation**: Automatically parses Chinese chapter headings, Markdown headings, and standalone files; supports natural sorting, full-book search (`Ctrl+Shift+F`), quick switcher (`Ctrl+K`), and seamless cross-file previous/next chapter navigation.
+- **Smart Chapter Splitting & Subfolder-Scoped Navigation**: Automatically parses Chinese chapter headings, Markdown headings, and standalone files; prev/next chapter navigation and footer counts stay strictly scoped to the **same subfolder**, turning the final chapter button into **New Next Chapter**.
 
-### 2. Multi-Tab Workspace & Global Writing Mode
-- **Browser-Style Tab Bar**: Keep multiple chapters, outlines, or character sheets open side by side, with `Alt + 1~9` quick switching, mouse-wheel horizontal scrolling, and middle-click close.
+### 2. Two-Tier Tabs & Global Writing Mode
+- **Top-Level Book Tabs + Chapter Tabs**: Opening another book adds a dedicated tab at the very top of the window (switching its sidebar tree, fold memory, and drafts independently), while the inner tab strip holds chapters and outlines for the active book (`Alt + 1~9`, wheel scroll, middle-click close).
 - **Global Reading / Writing Switch** (`Ctrl+E`): Preserves your reading or writing state consistently across tabs and newly created chapters, automatically stashing unsaved drafts when switching away or closing dirty tabs.
-- **Focused Writing Toolbar**: Includes a side-by-side live preview split view, one-click prose formatter (whitespace cleanup, ellipsis & quote normalization), live word count, and smart **"New Next Chapter"** creation in the current folder with auto-incremented chapter numbering.
+- **Streamlined Single-Row Topbar & Writing Toolbar**: Cleanly grouped mode switch, search, tactile prev/next chapter pill buttons, and `Aa` typography settings; writing mode includes side-by-side live preview, one-click prose formatter, word count, and smart **"New Next Chapter"** creation.
 
-### 3. Real-Time AI Collaboration (Review & Direct Modes)
-- **Floating Selection Toolbar**:
-  - **Quote to Context**: Attaches the selected passage with its exact file path and chapter coordinates into Antigravity's conversation context.
-  - **Quick AI Rewrites**: Built-in prompts (polish prose, expand details, tighten pacing) or custom instructions that invoke `novel_edit_passage`.
-  - **Bookmarks & Batch Notes**: Save passage notes per chapter and send all notes in a chapter to AI for batch editing in one click.
-- **Two Persistence Modes**:
-  - **Review Mode**: AI edits appear inline as red/green word-level diffs inside the reader without touching disk yet—accept & save, stage as draft, or reject individually or in bulk.
-  - **Direct Mode**: AI edits write atomically to disk and highlight the updated passage while keeping multi-step **Undo / Redo** snapshots.
+### 3. Real-Time AI Collaboration & Multi-Quote Queue
+- **Multi-Passage Quoting**: Accumulate multiple selections across chapters and books into one quote queue with deduplication, per-item removal, click-to-jump navigation, expandable previews, and one-click prompt dispatch to AI.
+- **Quick AI Rewrites & Batch Notes**: Built-in rewrite chips or custom instructions invoke `novel_edit_passage`; save chapter notes and send all chapter notes to AI in one batch.
+- **Safe Persistence & Undo/Redo**: Backend retains support for both Review (inline diff confirm) and Direct (atomic write with highlight + multi-step **Undo / Redo**) modes.
 
 ### 4. Visual Themes & Fine Typography
 - **Four Curated Themes**: `Native (失重)`, `Paper (纸墨)`, `Sage (竹韵)`, and `OLED (素墨)`, with Auto / Light / Dark switching and optional **Edge Art** corner vignettes.

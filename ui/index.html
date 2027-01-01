@@ -8,7 +8,17 @@
   </head>
   <body>
     <div id="app-shell" class="app-shell">
-      <!-- Top Bar (2 compact rows: navigation + tools) -->
+      <!-- Top-Level Book Tab Bar (hidden when no book is open) -->
+      <div id="book-tab-bar" class="book-tab-bar hidden" role="tablist" aria-label="已打开的书籍标签">
+        <div id="book-tab-strip" class="book-tab-strip"></div>
+        <button id="btn-new-book-tab" class="book-tab-add-btn" title="打开另一本书 / 全局目录浏览" aria-label="打开另一本书">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Top Bar (single sleek row) -->
       <header class="topbar">
         <div class="topbar-main">
           <div class="topbar-left">
@@ -17,70 +27,52 @@
                 <path d="M4 6h16M4 12h16M4 18h10"/>
               </svg>
             </button>
-            <button id="btn-quick-switch" class="title-stack title-btn" title="快速切书 / 最近阅读 (Ctrl+K)">
+            <div class="title-stack">
               <div class="title-row">
                 <span id="topbar-book-title" class="book-title">失重灵感</span>
-                <span class="title-kbd">▾</span>
               </div>
               <div id="topbar-chapter-title" class="chapter-subtitle">请选择本地小说文件夹或文件</div>
-            </button>
+            </div>
           </div>
 
           <div class="topbar-right">
-            <button id="btn-top-prev" class="icon-btn" title="上一章 (←)" aria-label="上一章" disabled>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M15 18l-6-6 6-6"/>
-              </svg>
-            </button>
-            <button id="btn-top-next" class="icon-btn" title="下一章 (→)" aria-label="下一章" disabled>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 18l6-6-6-6"/>
-              </svg>
-            </button>
-            <button id="btn-typo" class="text-btn" title="排版与主题设置">Aa</button>
-            <button id="btn-pick-folder" class="icon-btn" title="选择本地文件夹" aria-label="选择本地文件夹">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <div class="topbar-tools">
-          <div class="topbar-tools-left">
-            <button id="btn-topbar-quick" class="tool-pill" title="快速切书 / 最近阅读 (Ctrl+K)">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
-              </svg>
-              <span>切书</span>
-            </button>
-            <button id="btn-search" class="tool-pill" title="全书搜索 (Ctrl+Shift+F)">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>
-              </svg>
-              <span>搜索</span>
-            </button>
             <div id="view-mode-switch" class="segmented-mini hidden" title="全局切换阅读/写作模式 (Ctrl+E)">
               <button data-view-mode="read" class="seg-btn active">阅读</button>
               <button data-view-mode="write" class="seg-btn">写作</button>
             </div>
-          </div>
-
-          <div class="topbar-tools-right">
-            <button id="btn-undo" class="icon-btn small hidden" title="撤销上次写入">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>
-              </svg>
-            </button>
-            <button id="btn-redo" class="icon-btn small hidden" title="重做">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>
-              </svg>
-            </button>
-            <div id="edit-mode-switch" class="segmented-mini" title="AI 修改模式切换">
-              <button data-edit-mode="review" class="seg-btn active">审阅</button>
-              <button data-edit-mode="direct" class="seg-btn">直写</button>
+            <div class="topbar-util-group">
+              <button id="btn-undo" class="icon-btn small hidden" title="撤销上次写入" aria-label="撤销">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>
+                </svg>
+              </button>
+              <button id="btn-redo" class="icon-btn small hidden" title="重做" aria-label="重做">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>
+                </svg>
+              </button>
+              <button id="btn-search" class="icon-btn small" title="全书搜索 (Ctrl+Shift+F)" aria-label="全书搜索">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>
+                </svg>
+              </button>
             </div>
+            <span class="topbar-sep" aria-hidden="true"></span>
+            <div class="chapter-nav-group" role="group" aria-label="上下章切换">
+              <button id="btn-top-prev" class="chapter-nav-btn" title="上一章 (←)" aria-label="上一章" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 18l-6-6 6-6"/>
+                </svg>
+              </button>
+              <span class="chapter-nav-divider" aria-hidden="true"></span>
+              <button id="btn-top-next" class="chapter-nav-btn" title="下一章 (→)" aria-label="下一章" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 18l6-6-6-6"/>
+                </svg>
+              </button>
+            </div>
+            <span class="topbar-sep" aria-hidden="true"></span>
+            <button id="btn-typo" class="text-btn" title="排版与主题设置">Aa</button>
           </div>
         </div>
       </header>
@@ -230,6 +222,16 @@
                   <path d="M12 5v14M5 12h14"/>
                 </svg>
               </button>
+              <button id="btn-locate-active-file" class="icon-btn small" title="定位当前打开的文件">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+                </svg>
+              </button>
+              <button id="btn-collapse-all-dirs" class="icon-btn small" title="折叠 / 展开全部子文件夹">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M7 10l5-5 5 5"/><path d="M7 14l5 5 5-5"/>
+                </svg>
+              </button>
               <button id="btn-refresh-folder" class="icon-btn small" title="重新扫描当前文件夹">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
@@ -281,10 +283,21 @@
           <!-- Review / Draft Banner -->
           <div id="review-banner" class="review-banner hidden"></div>
 
-          <!-- Attached Quote Status Strip -->
+          <!-- Attached Multi-Quote Status Strip -->
           <div id="quote-banner" class="quote-banner hidden">
-            <span id="quote-banner-text" class="quote-banner-text"></span>
-            <button id="btn-clear-quote" class="link-btn">清除引用</button>
+            <div class="quote-banner-head">
+              <span id="quote-banner-text" class="quote-banner-text"></span>
+              <div class="quote-banner-actions">
+                <button id="btn-toggle-quotes" class="link-btn hidden" type="button">展开明细</button>
+                <button id="btn-send-quotes" class="link-btn hidden" type="button">发给 AI</button>
+                <button id="btn-clear-quote" class="link-btn" type="button">清空全部</button>
+              </div>
+            </div>
+            <div id="quote-chips-list" class="quote-chips-list"></div>
+            <div id="quote-send-box" class="quote-send-box hidden">
+              <input id="input-quotes-prompt" type="text" placeholder="输入对以上全部引用片段的要求（回车发送给 AI）..." />
+              <button id="btn-quotes-prompt-send" class="primary-btn small" type="button">发送</button>
+            </div>
           </div>
 
           <!-- Docked Writer Toolbar (flush under topbar, never overlaps scrolled text) -->
@@ -378,7 +391,7 @@
       <!-- Floating Selection Menu -->
       <div id="selection-toolbar" class="selection-toolbar hidden">
         <div class="sel-actions">
-          <button id="btn-sel-quote" class="sel-btn">引用到对话</button>
+          <button id="btn-sel-quote" class="sel-btn">加入引用</button>
           <span class="sel-divider"></span>
           <button id="btn-sel-ai" class="sel-btn accent">发给 AI 修改</button>
           <span class="sel-divider"></span>
@@ -425,16 +438,31 @@
         </div>
       </div>
 
-      <!-- Quick Switch Modal (Ctrl+K) -->
+      <!-- Global Book Switcher & Directory Browser (Ctrl+K) -->
       <div id="quick-modal-backdrop" class="modal-backdrop hidden">
-        <div class="quick-modal" role="dialog" aria-label="快速切换小说文件">
+        <div class="quick-modal" role="dialog" aria-label="切书与全局目录浏览">
           <div class="quick-header">
-            <input id="input-quick-search" type="search" placeholder="搜书名 / 最近阅读，或直接粘贴 .txt/.md / 文件夹路径..." />
-            <button id="btn-quick-open-path" class="primary-btn small hidden">打开路径</button>
-            <button id="btn-quick-pick-file" class="secondary-btn">选单文件</button>
-            <button id="btn-quick-close" class="icon-btn small" title="关闭 (Esc)">×</button>
+            <input id="input-quick-search" type="search" placeholder="全局搜索书名/文件，或粘贴 .txt/.md / 文件夹路径..." />
+            <button id="btn-quick-open-path" class="primary-btn small hidden" type="button">打开路径</button>
+            <button id="btn-quick-pick-file" class="secondary-btn" type="button">选文件</button>
+            <button id="btn-quick-pick-folder" class="secondary-btn" type="button">加书架</button>
+            <button id="btn-quick-close" class="icon-btn small" title="关闭 (Esc)" type="button">×</button>
+          </div>
+          <div class="quick-mode-tabs" role="tablist" aria-label="切书视图">
+            <button data-quick-mode="global" class="quick-mode-tab active" type="button">全局目录</button>
+            <button data-quick-mode="search" class="quick-mode-tab" type="button">全部与最近</button>
+            <button data-quick-mode="disk" class="quick-mode-tab" type="button">浏览磁盘</button>
+          </div>
+          <div id="quick-disk-nav" class="dir-modal-nav hidden">
+            <button id="btn-quick-disk-up" class="secondary-btn" title="返回上级目录" type="button">↑ 上级</button>
+            <div id="quick-disk-path" class="dir-current-path">此电脑</div>
+            <button id="btn-quick-disk-open-book" class="primary-btn small" disabled type="button">打开为新书</button>
           </div>
           <div id="quick-switch-list" class="quick-switch-list"></div>
+          <div id="quick-modal-footer" class="dir-modal-footer">
+            <span id="quick-footer-hint" class="dir-novel-hint">打开另一本书会在最顶层新增书本标签页</span>
+            <button id="btn-quick-refresh-global" class="link-btn hidden" type="button">刷新目录</button>
+          </div>
         </div>
       </div>
 
